@@ -2405,6 +2405,276 @@ function ModaleStatsCollaboratori({ reports, onChiudi }) {
   );
 }
 
+// ── RIFATTURAZIONI ───────────────────────────────────────────────────────────
+// Le fatture dei fornitori di materiali arrivano in ufficio, Paolo le carica
+// su PLAN e qui JAS dice, per ogni articolo, su quale cantiere va messo.
+// Niente prezzi da toccare: si sceglie solo la destinazione.
+// La riga gia' proposta dal sistema (perche' lo stesso articolo era gia'
+// stato smistato, o perche' chi l'ha ritirato quel giorno era su quel
+// cantiere) resta in giallo finche' non viene confermata con un tocco.
+
+const RIF_COLORI = {
+  AS:        { bg:'#2563eb', light:'#eff6ff', border:'#bfdbfe' },
+  PS:        { bg:'#16a34a', light:'#f0fdf4', border:'#bbf7d0' },
+  T2:        { bg:'#db2777', light:'#fdf2f8', border:'#fbcfe8' },
+  ADRIAN:    { bg:'#7c3aed', light:'#f5f3ff', border:'#ddd6fe' },
+  SERFONTANA:{ bg:'#0891b2', light:'#ecfeff', border:'#a5f3fc' },
+  BELOEDIL:  { bg:'#d97706', light:'#fffbeb', border:'#fde68a' },
+  DELTA:     { bg:'#6b7280', light:'#f3f4f6', border:'#d1d5db' },
+};
+const rifCol = cod => RIF_COLORI[cod] || { bg:'#6b7280', light:'#f3f4f6', border:'#e5e7eb' };
+const rifGiorno = d => { if(!d) return ''; const x=new Date(d+'T12:00:00'); return `${String(x.getDate()).padStart(2,'0')}.${String(x.getMonth()+1).padStart(2,'0')}`; };
+
+function VistaRifatturazioni() {
+  const [dest, setDest] = useState([]);
+  const [fatture, setFatture] = useState([]);
+  const [prog, setProg] = useState({});
+  const [sel, setSel] = useState(null);
+  const [righe, setRighe] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingRighe, setLoadingRighe] = useState(false);
+  const [sheet, setSheet] = useState(null);   // {righe:[...], titolo}
+  const [salvando, setSalvando] = useState(false);
+  const selRef = useRef(null);
+
+  const destAttive = dest.filter(d => d.attiva);
+  const destMap = Object.fromEntries(dest.map(d => [d.codice, d]));
+  const nomeDest = cod => (destMap[cod] && destMap[cod].nome) || cod;
+  // Sul bottone della riga ci sta poco: "Stadio Lugano — PS" diventa "PS".
+  const nomeBreve = cod => { const n = nomeDest(cod); const p = String(n).split('—'); return (p.length > 1 ? p[p.length - 1] : n).trim(); };
+  const nArticoli = n => `${n} articol${n === 1 ? 'o' : 'i'}`;
+
+  const carica = async () => {
+    try {
+      const c = await sb();
+      const { data: d } = await c.from('hrs_destinazioni').select('*').order('ordine');
+      setDest(d || []);
+      const { data: f } = await c.from('hrs_fatture').select('*').order('data', { ascending:false }).limit(100);
+      setFatture(f || []);
+      const ids = (f || []).map(x => x.id);
+      if (ids.length) {
+        const { data: rr } = await c.from('hrs_fattura_righe').select('fattura_id,destinazione,assegnata_da').in('fattura_id', ids);
+        const p = {};
+        (rr || []).forEach(r => { const v = p[r.fattura_id] || (p[r.fattura_id] = { tot:0, fatte:0 }); v.tot++; if (r.destinazione && r.assegnata_da) v.fatte++; });
+        setProg(p);
+      } else setProg({});
+    } catch (e) { console.warn('Rifatturazioni:', e); }
+    setLoading(false);
+  };
+  const caricaRighe = async id => {
+    if (!id) { setRighe([]); return; }
+    setLoadingRighe(true);
+    try {
+      const c = await sb();
+      const { data } = await c.from('hrs_fattura_righe').select('*').eq('fattura_id', id).order('nr');
+      setRighe(data || []);
+    } catch (e) { console.warn('Righe:', e); }
+    setLoadingRighe(false);
+  };
+
+  useEffect(() => {
+    let ch = null;
+    carica();
+    (async () => {
+      const c = await sb();
+      ch = c.channel('hrs_rifatture_jas')
+        .on('postgres_changes', { event:'*', schema:'public', table:'hrs_fattura_righe' }, () => { carica(); if (selRef.current) caricaRighe(selRef.current); })
+        .on('postgres_changes', { event:'*', schema:'public', table:'hrs_fatture' }, () => carica())
+        .subscribe();
+    })();
+    return () => { if (ch) sb().then(cc => { try { cc.removeChannel(ch); } catch (e) {} }); };
+  }, []);
+  useEffect(() => { selRef.current = sel ? sel.id : null; if (sel) caricaRighe(sel.id); }, [sel && sel.id]);
+
+  // Una destinazione su una o piu' righe in un colpo solo.
+  const assegna = async (listaRighe, codice) => {
+    if (!listaRighe.length) return;
+    setSalvando(true);
+    const patch = codice === null
+      ? { destinazione:null, rifatturare:'si', assegnata_da:null, assegnata_at:null }
+      : { destinazione:codice, rifatturare: destMap[codice] && destMap[codice].speciale === 'esclusa' ? 'no' : 'si', assegnata_da:'JAS', assegnata_at:new Date().toISOString() };
+    const ids = listaRighe.map(r => r.id);
+    setRighe(rs => rs.map(r => ids.includes(r.id) ? { ...r, ...patch } : r));
+    try {
+      const c = await sb();
+      const { error } = await c.from('hrs_fattura_righe').update(patch).in('id', ids);
+      if (error) throw error;
+      await carica();
+    } catch (e) {
+      alert('Non sono riuscita a salvare: ' + (e.message || e));
+      if (sel) caricaRighe(sel.id);
+    }
+    setSalvando(false);
+    setSheet(null);
+  };
+
+  const apriPdf = async f => {
+    if (!f.file_path) return;
+    try {
+      const c = await sb();
+      const { data } = await c.storage.from('hrs-fatture').createSignedUrl(f.file_path, 300);
+      if (data && data.signedUrl) window.open(data.signedUrl, '_blank');
+    } catch (e) { alert('PDF non disponibile'); }
+  };
+
+  // ── Elenco fatture ────────────────────────────────────────────────────
+  if (!sel) {
+    const daFare = fatture.filter(f => { const p = prog[f.id]; return p && p.fatte < p.tot; });
+    const fatte  = fatture.filter(f => { const p = prog[f.id]; return p && p.tot > 0 && p.fatte === p.tot; });
+    const cardFattura = (f, completa) => {
+      const p = prog[f.id] || { tot:0, fatte:0 };
+      const pct = p.tot ? Math.round(p.fatte / p.tot * 100) : 0;
+      return (
+        <button key={f.id} onClick={() => setSel(f)}
+          style={{ width:'100%', textAlign:'left', background:'#fff', border:`2px solid ${completa ? '#d1fae5' : '#fed7aa'}`, borderRadius:14, padding:'0.85rem 1rem', marginBottom:10, cursor:'pointer', display:'block' }}>
+          <div style={{ display:'flex', alignItems:'center', gap:10 }}>
+            <div style={{ flex:1, minWidth:0 }}>
+              <div style={{ fontWeight:800, fontSize:'1rem', color:'#111827' }}>{f.fornitore}</div>
+              <div style={{ fontSize:'0.75rem', color:'#6b7280', marginTop:2 }}>
+                {f.numero}{f.data ? ' · ' + rifGiorno(f.data) : ''}
+              </div>
+            </div>
+            <div style={{ textAlign:'right' }}>
+              <div style={{ fontWeight:900, fontSize:'1.1rem', color: completa ? '#16a34a' : ORANGE_DARK }}>{p.fatte}/{p.tot}</div>
+              <div style={{ fontSize:'0.65rem', color:'#9ca3af', textTransform:'uppercase', letterSpacing:'0.05em' }}>articoli</div>
+            </div>
+            <Icon name="chevronRight" size={18} style={{ color:'#9ca3af' }}/>
+          </div>
+          <div style={{ height:6, background:'#f3f4f6', borderRadius:3, marginTop:10, overflow:'hidden' }}>
+            <div style={{ width:pct + '%', height:'100%', background: completa ? '#16a34a' : ORANGE, borderRadius:3 }}/>
+          </div>
+        </button>
+      );
+    };
+    return (
+      <div style={{ flex:1, overflowY:'auto', padding:'1rem' }}>
+        {loading && <div style={{ textAlign:'center', color:'#9ca3af', padding:'3rem', fontSize:'0.9rem' }}>Caricamento…</div>}
+        {!loading && fatture.length === 0 && (
+          <div style={{ textAlign:'center', padding:'3rem 1rem', color:'#9ca3af' }}>
+            <Icon name="empty" size={40} style={{ color:'#d1d5db' }}/>
+            <div style={{ fontSize:'0.9rem', marginTop:10 }}>Nessuna fattura da smistare.</div>
+            <div style={{ fontSize:'0.78rem', marginTop:4, color:'#d1d5db' }}>Quando l'ufficio ne carica una, compare qui.</div>
+          </div>
+        )}
+        {!loading && daFare.length > 0 && (<>
+          <div style={{ fontSize:'0.72rem', fontWeight:800, color:ORANGE_DARK, textTransform:'uppercase', letterSpacing:'0.06em', marginBottom:8 }}>Da smistare</div>
+          {daFare.map(f => cardFattura(f, false))}
+        </>)}
+        {!loading && fatte.length > 0 && (<>
+          <div style={{ fontSize:'0.72rem', fontWeight:800, color:'#16a34a', textTransform:'uppercase', letterSpacing:'0.06em', margin:'18px 0 8px' }}>Fatte</div>
+          {fatte.map(f => cardFattura(f, true))}
+        </>)}
+      </div>
+    );
+  }
+
+  // ── Dettaglio fattura ─────────────────────────────────────────────────
+  // Le righe arrivano quasi sempre a gruppi: una fornitura, un giorno, una
+  // persona che e' andata a ritirarla. Smistare il gruppo intero e' il gesto
+  // piu' frequente, quindi sta in cima a ogni gruppo.
+  const gruppi = [];
+  righe.forEach(r => {
+    const chiave = `${r.bolla || '-'}|${r.data_fornitura || '-'}|${r.ritirata_da || '-'}`;
+    let g = gruppi.find(x => x.chiave === chiave);
+    if (!g) { g = { chiave, bolla:r.bolla, data:r.data_fornitura, chi:r.ritirata_da, items:[] }; gruppi.push(g); }
+    g.items.push(r);
+  });
+  const mancanti = righe.filter(r => !(r.destinazione && r.assegnata_da));
+
+  return (
+    <div style={{ flex:1, display:'flex', flexDirection:'column', overflow:'hidden' }}>
+      {/* Testata */}
+      <div style={{ padding:'0.75rem 1rem', background:'#fff', borderBottom:'1px solid #e5e7eb' }}>
+        <div style={{ display:'flex', alignItems:'center', gap:10 }}>
+          <button onClick={() => setSel(null)} style={{ background:'#f3f4f6', border:'none', borderRadius:10, padding:'0.45rem 0.7rem', cursor:'pointer', fontWeight:700, fontSize:'0.8rem', color:'#374151' }}>←</button>
+          <div style={{ flex:1, minWidth:0 }}>
+            <div style={{ fontWeight:800, fontSize:'0.95rem', color:'#111827' }}>{sel.fornitore}</div>
+            <div style={{ fontSize:'0.72rem', color:'#6b7280' }}>{sel.numero}{sel.data ? ' · ' + rifGiorno(sel.data) : ''}</div>
+          </div>
+          {sel.file_path && (
+            <button onClick={() => apriPdf(sel)} style={{ background:'#fff7ed', border:`2px solid ${ORANGE}`, color:ORANGE_DARK, borderRadius:10, padding:'0.45rem 0.7rem', cursor:'pointer', fontWeight:800, fontSize:'0.75rem' }}>PDF</button>
+          )}
+        </div>
+        <div style={{ marginTop:8, fontSize:'0.75rem', color: mancanti.length ? ORANGE_DARK : '#16a34a', fontWeight:700 }}>
+          {mancanti.length ? `${mancanti.length} articol${mancanti.length === 1 ? 'o' : 'i'} da indicare` : 'Tutto smistato ✓'}
+        </div>
+      </div>
+
+      {/* Righe */}
+      <div style={{ flex:1, overflowY:'auto', padding:'0.85rem' }}>
+        {loadingRighe && <div style={{ textAlign:'center', color:'#9ca3af', padding:'2rem', fontSize:'0.85rem' }}>Caricamento…</div>}
+        {gruppi.map(g => {
+          const daFareGruppo = g.items.filter(r => !(r.destinazione && r.assegnata_da));
+          return (
+            <div key={g.chiave} style={{ marginBottom:18 }}>
+              <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:8, flexWrap:'wrap' }}>
+                <div style={{ flex:1, minWidth:150 }}>
+                  <div style={{ fontWeight:800, fontSize:'0.82rem', color:'#374151' }}>
+                    {g.chi ? `Ritirata da ${g.chi}` : 'Senza indicazione di ritiro'}
+                  </div>
+                  <div style={{ fontSize:'0.7rem', color:'#9ca3af' }}>
+                    {g.data ? rifGiorno(g.data) : '—'}{g.bolla ? ' · bolla ' + g.bolla : ''} · {nArticoli(g.items.length)}
+                  </div>
+                </div>
+                <button onClick={() => setSheet({ righe:daFareGruppo.length ? daFareGruppo : g.items, titolo: daFareGruppo.length && daFareGruppo.length < g.items.length ? nArticoli(daFareGruppo.length) + ' rimasti' : 'Tutti i ' + nArticoli(g.items.length) })}
+                  style={{ background:'#fff7ed', border:`2px solid ${ORANGE}`, color:ORANGE_DARK, borderRadius:12, padding:'0.5rem 0.8rem', cursor:'pointer', fontWeight:800, fontSize:'0.75rem' }}>
+                  Tutti a…
+                </button>
+              </div>
+              {g.items.map(r => {
+                const col = rifCol(r.destinazione);
+                const proposta = r.destinazione && !r.assegnata_da;
+                return (
+                  <div key={r.id} style={{ background:'#fff', border:`2px solid ${proposta ? '#fde68a' : r.destinazione ? col.border : '#e5e7eb'}`, borderRadius:14, padding:'0.7rem 0.85rem', marginBottom:8 }}>
+                    <div style={{ fontWeight:700, fontSize:'0.88rem', color:'#111827', lineHeight:1.3 }}>{r.descrizione || r.articolo}</div>
+                    <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:3 }}>
+                      {Number(r.qta).toFixed(2).replace(/\.00$/, '')} {r.um || 'pz'}{r.articolo ? ' · ' + r.articolo : ''}
+                    </div>
+                    <button onClick={() => setSheet({ righe:[r], titolo:r.descrizione || r.articolo })} disabled={salvando}
+                      style={{ marginTop:8, width:'100%', padding:'0.6rem', borderRadius:12, cursor:'pointer', fontWeight:800, fontSize:'0.82rem',
+                        border: r.destinazione ? `2px solid ${col.bg}` : '2px dashed #d1d5db',
+                        background: r.destinazione ? (proposta ? '#fffbeb' : col.light) : '#fff',
+                        color: r.destinazione ? col.bg : '#9ca3af' }}>
+                      {r.destinazione ? (proposta ? `${nomeBreve(r.destinazione)} — conferma` : nomeBreve(r.destinazione)) : 'Scegli il cantiere'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Foglio delle destinazioni */}
+      {sheet && (
+        <div onClick={() => !salvando && setSheet(null)}
+          style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.45)', zIndex:800, display:'flex', alignItems:'flex-end' }}>
+          <div onClick={e => e.stopPropagation()}
+            style={{ width:'100%', background:'#fff', borderRadius:'20px 20px 0 0', padding:'1rem 1rem 1.6rem', maxHeight:'82vh', overflowY:'auto' }}>
+            <div style={{ width:40, height:4, background:'#e5e7eb', borderRadius:2, margin:'0 auto 12px' }}/>
+            <div style={{ fontWeight:800, fontSize:'0.95rem', color:'#111827', marginBottom:4 }}>A chi si rifattura?</div>
+            <div style={{ fontSize:'0.78rem', color:'#6b7280', marginBottom:14 }}>{sheet.titolo}</div>
+            {destAttive.map(d => {
+              const col = rifCol(d.codice);
+              return (
+                <button key={d.codice} onClick={() => assegna(sheet.righe, d.codice)} disabled={salvando}
+                  style={{ width:'100%', textAlign:'left', padding:'0.95rem 1rem', marginBottom:8, borderRadius:14, cursor:'pointer',
+                    border:`2px solid ${col.border}`, background:col.light, color:col.bg, fontWeight:800, fontSize:'0.92rem' }}>
+                  {d.nome}
+                </button>
+              );
+            })}
+            <button onClick={() => assegna(sheet.righe, null)} disabled={salvando}
+              style={{ width:'100%', padding:'0.8rem', marginTop:6, borderRadius:14, border:'2px dashed #d1d5db', background:'#fff', color:'#9ca3af', fontWeight:700, fontSize:'0.85rem', cursor:'pointer' }}>
+              Non lo so ancora — lascia in sospeso
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function VistaArchivio({ reports, onSelectDate }) {
   const [reportSel,setReportSel]=useState(null);
   const [showPeriodo,setShowPeriodo]=useState(false);
@@ -3666,7 +3936,7 @@ export default function App() {
         )}
         {ruolo==='jas' && (
         <div style={{ display:'flex', background:'rgba(0,0,0,0.18)', borderRadius:16, padding:4, gap:4 }}>
-          {[{id:'oggi',icon:'oggi',l:'Oggi'},{id:'settimana',icon:'calendar',l:'Sett.'},{id:'archivio',icon:'archive',l:'Archivio'}].map(t=>(
+          {[{id:'oggi',icon:'oggi',l:'Oggi'},{id:'settimana',icon:'calendar',l:'Sett.'},{id:'archivio',icon:'archive',l:'Archivio'},{id:'fatture',icon:'tasks',l:'Fatture'}].map(t=>(
             <button key={t.id} onClick={()=>setTab(t.id)}
               style={{ flex:1, padding:'0.6rem 0', borderRadius:12, border:'none', cursor:'pointer', fontWeight:700, fontSize:'0.8rem',
                 background:tab===t.id?'#fff':'transparent', color:tab===t.id?ORANGE_DARK:'rgba(255,255,255,0.85)',
@@ -3713,6 +3983,7 @@ export default function App() {
               )}
               {tab==='settimana' && <VistaSettimana shiftsSettimana={shiftsSettimana} agentiDB={agentiDB} reports={reports} ignoredDates={ignoredDates} onSelectDate={handleSelectDate}/>}
               {tab==='archivio' && <VistaArchivio reports={reports} onSelectDate={handleSelectDate}/>}
+              {tab==='fatture' && <VistaRifatturazioni/>}
             </>
           )}
         </div>
@@ -3720,3 +3991,4 @@ export default function App() {
     </div>
   );
 }
+
