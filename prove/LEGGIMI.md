@@ -1,0 +1,66 @@
+# Banco di prova — Rifatturazioni
+
+Prova il giro completo delle rifatturazioni **senza toccare il database
+vero**: un finto Supabase in memoria con gli stessi permessi di quello di
+produzione, le due app vere montate sopra, e uno script che clicca al
+posto di Paolo (PLAN) e al posto di JAS (app HRS).
+
+## Cosa prova
+
+Lato ufficio — `prove-plan.js`
+
+1. caricamento della fattura Edilgroup vera: 19 righe, testata, quadratura
+2. proposte automatiche: da chi ha ritirato e dalla memoria degli articoli
+3. smistamento totale e conti del resoconto (ricarico, CCG, IVA, margine)
+4. stessa fattura caricata due volte
+5. quadratura che non torna
+6. riga aggiunta a mano
+
+Lato JAS — `prove-hrs.js`
+
+7. la fattura caricata in ufficio arriva nell'app, raggruppata per ritiro
+8. "Tutti a…" su un gruppo intero
+9. conferma di una proposta automatica
+10. "Non lo so ancora" rimette la riga in sospeso
+11. quello che dall'app di JAS **non** si puo' fare (importi, caricamenti,
+    cancellazioni): deve essere rifiutato
+12. fattura completata: passa fra le "Fatte"
+
+## Come si rilancia
+
+Servono i file generati, che non stanno nel repo:
+
+```sh
+# 1. la fattura di prova e le librerie di lettura PDF
+cp <la-fattura>.pdf prove/f1.pdf
+curl -sO https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js
+curl -sO https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js
+
+# 2. i due pacchetti, costruiti con un'entrata che monta la sola scheda
+#    Rifatturazioni (vedi "Entrata di prova" qui sotto) → prove/plan.js e
+#    prove/hrs.js. Nel pacchetto di PLAN si sostituisce l'indirizzo del
+#    lettore PDF con quelli locali.
+
+# 3. si avvia il banco e si lanciano le due serie
+node prove/server.cjs &
+chrome-headless-shell --headless --no-sandbox --virtual-time-budget=120000 \
+  --dump-dom http://127.0.0.1:8095/plan.html > prove/esito-plan.html
+node prove/leggi-esito.cjs prove/esito-plan.html
+```
+
+**Entrata di prova**: si esporta il componente dal file dell'app
+(`export { RifatturazioniSection as __RifTest }` in PLAN,
+`export { VistaRifatturazioni as __RifJas }` in HRS) e si monta da un
+`main.jsx` che espone `window.__monta()`. L'esportazione e' temporanea:
+non va lasciata nel codice che si rilascia.
+
+Nel browser senza finestra il lettore PDF non riesce a girare in un
+processo a parte: per questo nel banco si carica `pdf.worker.min.js`
+dentro la pagina. Il codice che legge la fattura resta quello vero.
+
+## I permessi veri
+
+Il finto database rifiuta le stesse cose del vero. La controprova si fa
+con una chiamata diretta a Supabase con la chiave dell'app di JAS:
+scrivere `destinazione` o `nota` passa, toccare `importo` o `listino`,
+cancellare o caricare una fattura risponde `42501 permission denied`.
