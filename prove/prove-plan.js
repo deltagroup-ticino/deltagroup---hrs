@@ -47,13 +47,28 @@
     await B.finche(() => B.testo().includes('Righe smistate'), 'scheda della fattura');
     B.ok('la scheda dice 0 righe confermate su 19', B.testo().includes('0/19'), B.testo().slice(0, 300));
     const r30000 = trovaRiga('30000'), r200000 = trovaRiga('200000'), r240000 = trovaRiga('240000');
-    B.uguale('riga del 24.08 (Barone al Palazzetto) proposta PS', r30000 && selectDestinazione(r30000).value, 'PS');
-    B.uguale('riga del 27.08 (Barone alla Tappa 2) proposta T2', r200000 && selectDestinazione(r200000).value, 'T2');
+    // Chi ha ritirato NON propone piu' niente: la stessa persona ritira per
+    // cantieri diversi. Resta scritto sulla riga, come informazione.
+    B.uguale('riga del 24.08: nessuna proposta da chi ha ritirato', r30000 && selectDestinazione(r30000).value, '');
+    B.uguale('riga del 27.08: nessuna proposta da chi ha ritirato', r200000 && selectDestinazione(r200000).value, '');
+    B.uguale('ma si vede chi l\'ha ritirata', r30000 && cella(r30000, 8), 'Donato Barone');
     B.uguale('presa corrente: proposta dalla memoria dell\'articolo', r240000 && selectDestinazione(r240000).value, 'SERFONTANA');
-    B.ok('la proposta e\' segnalata come da confermare', (r30000 && selectDestinazione(r30000).style.background || '').length > 0);
+    B.ok('la proposta e\' segnalata come da confermare', (r240000 && selectDestinazione(r240000).style.background || '').length > 0);
     const dbProp = await B.dump();
     B.ok('le proposte non risultano confermate da nessuno',
       dbProp.hrs_fattura_righe.filter(r => r.fattura_id === fatt.id).every(r => !r.assegnata_da));
+
+    // ── PROVA 2-bis — il prezzo parte dal listino, mai dallo scontato ──
+    B.prova('2-bis. Il prezzo al cliente parte dal listino, non dal netto');
+    const guanti = trovaRiga('110000');
+    B.uguale('listino di fattura', guanti && numero(cella(guanti, 5)), '6.50');
+    B.uguale('quello che paghiamo noi (scontato)', guanti && numero(cella(guanti, 7)), '45.50');
+    B.uguale('prezzo al cliente = listino x 1.20', guanti && numero(cella(guanti, 11)), '7.80');
+    B.uguale('netto riga = 10 x 7.80', guanti && numero(cella(guanti, 12)), '78.00');
+    B.ok('NON e\' partito dal prezzo scontato (sarebbe 5.46)', numero(cella(guanti, 11)) !== '5.46');
+    const geo = trovaRiga('20000');
+    B.uguale('geomalta: listino 35.75 -> 42.90', geo && numero(cella(geo, 11)), '42.90');
+    B.uguale('geomalta: costo nostro 25.02', geo && numero(cella(geo, 7)), '25.02');
 
     // ── PROVA 3 — tutta la fattura a PS, e i conti ─────────────────────
     B.prova('3. Smistamento totale e calcolo del resoconto');
@@ -77,11 +92,15 @@
     await B.caricaPdf('/f1.pdf');
     await B.finche(() => B.testo().includes('Fatture lette'), 'seconda anteprima', 25000);
     await B.cliccaEsatto('Carica');
-    await B.aspetta(1200);
+    // L'avviso e' un messaggio a comparsa che poi sparisce: va colto appena
+    // appare, non dopo un'attesa fissa.
+    let avviso = false;
+    const vistoAvviso = () => B.testo().includes('già caricata') || B.testo().includes('gia\' caricata');
+    try { await B.finche(() => (avviso = avviso || vistoAvviso()), 'avviso di doppione', 8000); } catch (e) { }
     const d2 = await B.dump();
     B.uguale('la fattura resta una sola', d2.hrs_fatture.filter(f => f.numero === 'FV26/047934').length, 1);
     B.uguale('le righe non si moltiplicano', d2.hrs_fattura_righe.filter(r => r.fattura_id === fatt.id).length, 19);
-    B.ok('avvisa che e\' gia\' caricata', B.testo().includes('già caricata') || B.testo().includes('gia\' caricata'), B.testo().slice(0, 300));
+    B.ok('avvisa che e\' gia\' caricata', avviso, B.testo().slice(0, 300));
 
     // ── PROVA 5 — quadratura che non torna ────────────────────────────
     B.prova('5. Quadratura che non torna');
