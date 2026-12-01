@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="it" data-ruolo="authenticated">
+<head>
+  <meta charset="utf-8">
+  <title>Banco di prova — PLAN</title>
+  <script src="/finto-supabase.js"></script>
+  <!-- pdf.js in pagina: nel banco di prova il browser senza finestra non
+       riesce a far girare il lettore in un processo a parte, quindi lo si
+       carica qui e pdf.js lo usa cosi' com'e'. Il codice che legge la
+       fattura e' identico a quello vero. -->
+  <script src="/pdf.worker.min.js"></script>
+  <script src="/pdf.min.js"></script>
+</head>
+<body style="margin:0;background:#0d0d0d">
+  <div id="root"></div>
+  <script type="module" src="/plan.js"></script>
+  <script src="/banco.js"></script>
+  <script src="/prove-benne.js"></script>
+</body>
+</html>

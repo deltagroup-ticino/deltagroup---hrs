@@ -2508,13 +2508,13 @@ function VistaRifatturazioni() {
     setSheet(null);
   };
 
-  const apriPdf = async f => {
-    if (!f.file_path) return;
+  const apriAllegato = async path => {
+    if (!path) return;
     try {
       const c = await sb();
-      const { data } = await c.storage.from('hrs-fatture').createSignedUrl(f.file_path, 300);
+      const { data } = await c.storage.from('hrs-fatture').createSignedUrl(path, 300);
       if (data && data.signedUrl) window.open(data.signedUrl, '_blank');
-    } catch (e) { alert('PDF non disponibile'); }
+    } catch (e) { alert('Documento non disponibile'); }
   };
 
   // ── Elenco fatture ────────────────────────────────────────────────────
@@ -2591,8 +2591,12 @@ function VistaRifatturazioni() {
             <div style={{ fontWeight:800, fontSize:'0.95rem', color:'#111827' }}>{sel.fornitore}</div>
             <div style={{ fontSize:'0.72rem', color:'#6b7280' }}>{sel.numero}{sel.data ? ' · ' + rifGiorno(sel.data) : ''}</div>
           </div>
+          {sel.bolle_path && (
+            <button onClick={() => apriAllegato(sel.bolle_path)} title="Le bolle scansionate"
+              style={{ background:'#fff7ed', border:`2px solid ${ORANGE}`, color:ORANGE_DARK, borderRadius:10, padding:'0.45rem 0.7rem', cursor:'pointer', fontWeight:800, fontSize:'0.75rem' }}>Bolle</button>
+          )}
           {sel.file_path && (
-            <button onClick={() => apriPdf(sel)} style={{ background:'#fff7ed', border:`2px solid ${ORANGE}`, color:ORANGE_DARK, borderRadius:10, padding:'0.45rem 0.7rem', cursor:'pointer', fontWeight:800, fontSize:'0.75rem' }}>PDF</button>
+            <button onClick={() => apriAllegato(sel.file_path)} style={{ background:'#f3f4f6', border:'none', color:'#374151', borderRadius:10, padding:'0.45rem 0.7rem', cursor:'pointer', fontWeight:800, fontSize:'0.75rem' }}>PDF</button>
           )}
         </div>
         <div style={{ marginTop:8, fontSize:'0.75rem', color: mancanti.length ? ORANGE_DARK : '#16a34a', fontWeight:700 }}>
@@ -2610,10 +2614,10 @@ function VistaRifatturazioni() {
               <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:8, flexWrap:'wrap' }}>
                 <div style={{ flex:1, minWidth:150 }}>
                   <div style={{ fontWeight:800, fontSize:'0.82rem', color:'#374151' }}>
-                    {g.chi ? `Ritirata da ${g.chi}` : 'Senza indicazione di ritiro'}
+                    {g.chi ? `Ritirata da ${g.chi}` : g.bolla ? `Bolla ${g.bolla}` : 'Senza indicazione di ritiro'}
                   </div>
                   <div style={{ fontSize:'0.7rem', color:'#9ca3af' }}>
-                    {g.data ? rifGiorno(g.data) : '—'}{g.bolla ? ' · bolla ' + g.bolla : ''} · {nArticoli(g.items.length)}
+                    {g.data ? rifGiorno(g.data) : '—'}{g.bolla && g.chi ? ' · bolla ' + g.bolla : ''} · {nArticoli(g.items.length)}
                   </div>
                 </div>
                 <button onClick={() => setSheet({ righe:daFareGruppo.length ? daFareGruppo : g.items, titolo: daFareGruppo.length && daFareGruppo.length < g.items.length ? nArticoli(daFareGruppo.length) + ' rimasti' : 'Tutti i ' + nArticoli(g.items.length) })}

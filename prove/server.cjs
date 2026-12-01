@@ -16,6 +16,7 @@ const PERMESSI = {
     hrs_destinazioni:   { select: true },
     hrs_fatture:        { select: true },
     hrs_fattura_righe:  { select: true, update: COLONNE_ANON },
+    hrs_tariffe:        {},                       // JAS non vede i prezzi
     agents:             { select: true },
     hrs_reports:        { select: true },
     hrs_report_entries: { select: true },
@@ -24,6 +25,7 @@ const PERMESSI = {
     hrs_destinazioni:   { select: true },
     hrs_fatture:        { select: true, insert: true, update: true, delete: true },
     hrs_fattura_righe:  { select: true, insert: true, update: true, delete: true },
+    hrs_tariffe:        { select: true, insert: true, update: true, delete: true },
     agents:             { select: true },
     hrs_reports:        { select: true },
     hrs_report_entries: { select: true },
@@ -37,6 +39,7 @@ const uid = () => `id${++seq}`;
 function seed() {
   seq = 0;
   db = {
+    hrs_tariffe: [],                 // vuoto: valgono i prezzi scritti nel programma
     hrs_destinazioni: [
       { codice:'ADRIAN', nome:'Adrian', attiva:true, ordine:10, ccg_pct:1.5, speciale:null },
       { codice:'AS', nome:'Stadio Lugano — AS', attiva:true, ordine:20, ccg_pct:1.5, speciale:null },

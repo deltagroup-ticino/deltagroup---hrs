@@ -26,6 +26,18 @@ Lato JAS — `prove-hrs.js`
     cancellazioni): deve essere rifiutato
 12. fattura completata: passa fra le "Fatte"
 
+Benne Puricelli — `prove-benne.js` (serve `prove/f2.pdf`, la fattura
+Puricelli di ottobre)
+
+B1. lettura della fattura vera: 49 righe, quadratura, contenitore per bolla
+B2. le voci fuori listino vengono segnalate, non inventate
+B3. il prezzo e' quello fisso di listino, non il costo Puricelli
+B4. smistate le 12 bolle del PS, il resoconto di ottobre viene identico a
+    quello spedito a HRS: 19'048.80 / 285.73 / 18'763.07 / 1'519.81 /
+    20'282.88
+B5. il listino si modifica da PLAN
+B6. la scheda Conti: speso, rifatturato, margine, costo DELTA, netto
+
 ## Come si rilancia
 
 Servono i file generati, che non stanno nel repo:
