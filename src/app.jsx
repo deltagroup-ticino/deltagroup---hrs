@@ -1752,7 +1752,10 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
               <button key={ag.id} onClick={()=>setModaleAgente(ag.id)}
                 style={{ width:'100%', display:'flex', justifyContent:'space-between', alignItems:'center', background:'#fff', border:'1px solid #fde68a', borderRadius:12, padding:'0.85rem 1rem', marginBottom:6, cursor:'pointer' }}>
                 <div>
-                  <div style={{ fontWeight:600, color:'#111827' }}>{ag.nome}</div>
+                  <div style={{ fontWeight:600, color:'#111827' }}>
+                    {ag.nome}
+                    {ag.ca && <span style={{ background:'#f7fee7', color:'#4d7c0f', border:'1px solid #d9f99d', fontSize:'0.62rem', padding:'1px 7px', borderRadius:99, fontWeight:700, marginLeft:6, whiteSpace:'nowrap' }}>Controllo accessi</span>}
+                  </div>
                   {ag.shift_inizio && <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:1 }}>Piano: {ag.shift_inizio}–{ag.shift_fine}</div>}
                 </div>
                 <span style={{ color:'#9ca3af', display:'inline-flex', alignItems:'center' }}><Icon name="chevronRight" size={18}/></span>
@@ -3372,6 +3375,9 @@ export default function App() {
   const [reportOggi, setReportOggi]   = useState(null);
   const [reportIeri, setReportIeri]   = useState(null);
   const [hrsSvcIds, setHrsSvcIds]     = useState([]);
+  // Quali fra quei servizi sono il controllo accessi: i loro collaboratori
+  // vanno in fondo all'elenco, con l'indicazione accanto al nome.
+  const svcCARef = useRef(new Set());
   const [agMap, setAgMap]             = useState({});
   const [ignoredDates, setIgnoredDates] = useState(new Set());
   const [refreshing, setRefreshing]   = useState(false);
@@ -3416,12 +3422,17 @@ export default function App() {
       const c = await sb();
       const { data:sData } = await c.from('shifts').select('*').eq('date',date).in('service_id',svcIds);
       const seen=new Set();
-      const agGiorno=(sData||[]).filter(turnoDelGiorno).map(s=>{
+      const ca=svcCARef.current;
+      // Prima i turni di sempre, poi il controllo accessi: chi e' pianificato
+      // su tutti e due resta in cima, insieme agli altri.
+      const turni=(sData||[]).filter(turnoDelGiorno)
+        .sort((a,b)=>(ca.has(a.service_id)?1:0)-(ca.has(b.service_id)?1:0));
+      const agGiorno=turni.map(s=>{
         const ag=agMapRef[s.agent_id];
         if(!ag||seen.has(ag.id))return null;
         seen.add(ag.id);
-        return{id:ag.id,nome:ag.name,shift_inizio:s.start_time?s.start_time.slice(0,5):null,shift_fine:s.end_time?s.end_time.slice(0,5):null,extra:false};
-      }).filter(Boolean).sort((a,b)=>a.nome.localeCompare(b.nome,'it'));
+        return{id:ag.id,nome:ag.name,shift_inizio:s.start_time?s.start_time.slice(0,5):null,shift_fine:s.end_time?s.end_time.slice(0,5):null,extra:false,ca:ca.has(s.service_id)};
+      }).filter(Boolean).sort((a,b)=>(a.ca?1:0)-(b.ca?1:0)||a.nome.localeCompare(b.nome,'it'));
 
       setAgentiOggi(agGiorno);
       setDataTarget(date);
@@ -3535,10 +3546,15 @@ export default function App() {
     setLoading(true);
     try {
       const c = await sb();
-      const { data:hrsServices } = await c.from('services').select('id,name').ilike('name', '%HRS%Stadio%');
-      const svcIds = (hrsServices||[]).map(s=>s.id);
+      // I servizi di PLAN che l'app segue: lo stadio di sempre e, da oggi,
+      // anche il controllo accessi.
+      const { data:svcHrs } = await c.from('services').select('id,name').ilike('name', '%HRS%');
+      const eCA = nome => /controllo\s*accessi/i.test(nome || '');
+      const hrsServices = (svcHrs||[]).filter(s => /stadio/i.test(s.name) || eCA(s.name));
+      const svcIds = hrsServices.map(s=>s.id);
+      svcCARef.current = new Set(hrsServices.filter(s=>eCA(s.name)).map(s=>s.id));
       setHrsSvcIds(svcIds);
-      console.log('Servizi HRS trovati:', (hrsServices||[]).map(s=>s.name));
+      console.log('Servizi HRS trovati:', hrsServices.map(s=>s.name));
 
       const { data:agenti } = await c.from('agents').select('id,name').order('name');
       setTuttiAgenti(agenti||[]);
