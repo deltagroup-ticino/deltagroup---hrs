@@ -101,6 +101,7 @@ const ICON_PATHS = {
   flag:      '<path d="M5 21V4"/><path d="M5 5h11l-2 4 2 4H5"/>',
   stadium:   '<path d="M4 20V8"/><path d="M20 20V8"/><path d="M2 20h20"/><path d="M6 8c2-4 10-4 12 0"/><path d="M8 12h8"/><path d="M8 16h8"/>',
   basketball:'<circle cx="12" cy="12" r="9"/><path d="M3.5 10h17"/><path d="M3.5 14h17"/><path d="M10 3.5c3 3 3 14 0 17"/><path d="M14 3.5c-3 3-3 14 0 17"/>',
+  badge:     '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16.5c.6-1.6 1.7-2.5 3-2.5s2.4.9 3 2.5"/><path d="M15 10h4"/><path d="M15 13.5h4"/>',
   fence:     '<path d="M4 8h16v7H4z"/><path d="m6 8 4 7"/><path d="m12 8 4 7"/><path d="M6 15v5"/><path d="M18 15v5"/>',
   box:       '<path d="M4 7 12 3l8 4v10l-8 4-8-4z"/><path d="m4 7 8 4 8-4"/><path d="M12 11v10"/>',
   userMinus: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19c.8-3.2 2.8-5 5.5-5 2.2 0 4 1.1 5 3"/><path d="M16 15h5"/>',
@@ -223,6 +224,7 @@ const AREE_FISSE = [
   { id:'T3', label:'T3', nome:'Tappa 3',           emoji:'🚩', icon:'flag',      bg:'#4f46e5', light:'#eef2ff', border:'#c7d2fe' },
   { id:'AS', label:'AS', nome:'Arena Sportiva',   emoji:'🏟️', icon:'stadium',    bg:'#2563eb', light:'#eff6ff', border:'#bfdbfe' },
   { id:'PS', label:'PS', nome:'Palazzetto Sport',  emoji:'🏀', icon:'basketball',bg:'#16a34a', light:'#f0fdf4', border:'#bbf7d0' },
+  { id:'CA', label:'CA', nome:'Controllo accessi', emoji:'🎫', icon:'badge',     bg:'#65a30d', light:'#f7fee7', border:'#d9f99d' },
   { id:'FB', label:'FB', nome:'Fenceboxes',        emoji:'🚧', icon:'fence',     bg:'#7c3aed', light:'#f5f3ff', border:'#ddd6fe' },
   { id:'LO', label:'LO', nome:'Logistica',         emoji:'📦', icon:'box',       bg:'#0891b2', light:'#ecfeff', border:'#a5f3fc' },
   { id:'AC', label:'Altro Cliente (vedere bollettini)', nome:'Altro Cliente (vedere bollettini)', emoji:'👤', icon:'user', bg:'#0d9488', light:'#f0fdfa', border:'#99f6e4' },
@@ -2490,9 +2492,8 @@ function VistaRifatturazioni() {
   const assegna = async (listaRighe, codice) => {
     if (!listaRighe.length) return;
     setSalvando(true);
-    const patch = codice === null
-      ? { destinazione:null, rifatturare:'si', assegnata_da:null, assegnata_at:null }
-      : { destinazione:codice, rifatturare: destMap[codice] && destMap[codice].speciale === 'esclusa' ? 'no' : 'si', assegnata_da:'JAS', assegnata_at:new Date().toISOString() };
+    // Si assegna, non si toglie: dall'app ogni riga esce con un cantiere.
+    const patch = { destinazione:codice, rifatturare: destMap[codice] && destMap[codice].speciale === 'esclusa' ? 'no' : 'si', assegnata_da:'JAS', assegnata_at:new Date().toISOString() };
     const ids = listaRighe.map(r => r.id);
     setRighe(rs => rs.map(r => ids.includes(r.id) ? { ...r, ...patch } : r));
     try {
@@ -2668,10 +2669,8 @@ function VistaRifatturazioni() {
                 </button>
               );
             })}
-            <button onClick={() => assegna(sheet.righe, null)} disabled={salvando}
-              style={{ width:'100%', padding:'0.8rem', marginTop:6, borderRadius:14, border:'2px dashed #d1d5db', background:'#fff', color:'#9ca3af', fontWeight:700, fontSize:'0.85rem', cursor:'pointer' }}>
-              Non lo so ancora — lascia in sospeso
-            </button>
+            {/* Niente "in sospeso": ogni riga finisce su un cantiere. Si
+                sbaglia? si ritocca la riga e si sceglie un'altra destinazione. */}
           </div>
         </div>
       )}
