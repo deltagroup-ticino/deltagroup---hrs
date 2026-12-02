@@ -62,9 +62,9 @@
     await B.finche(() => B.testo().includes('A chi si rifattura?'), 'foglio delle destinazioni');
     B.ok('il foglio dice su cosa sta lavorando', B.testo().includes('2 articoli rimasti'), B.testo().slice(0, 300));
     B.ok('le destinazioni sono in ordine alfabetico', (() => {
-      const nomi = [...document.querySelectorAll('button')].map(b => (b.textContent || '').trim())
-        .filter(t => ['Adrian','Stadio Lugano — AS','Beloedil SA','Stadio Lugano — PS','Serfontana','Stadio Lugano — Tappa 2'].includes(t));
-      return nomi.join('|') === 'Adrian|Stadio Lugano — AS|Beloedil SA|Stadio Lugano — PS|Serfontana|Stadio Lugano — Tappa 2';
+      const attesi = ['Adrian','Stadio Lugano — AS','Beloedil SA','Stadio Lugano — Controllo accessi','Stadio Lugano — PS','Serfontana','Stadio Lugano — Tappa 2'];
+      const nomi = [...document.querySelectorAll('button')].map(b => (b.textContent || '').trim()).filter(t => attesi.includes(t));
+      return nomi.join('|') === attesi.join('|');
     })());
     await B.cliccaEsatto('Stadio Lugano — AS');
     await B.finche(() => !B.testo().includes('A chi si rifattura?'), 'chiusura del foglio');
@@ -94,11 +94,11 @@
     B.ok('il foglio non offre di lasciarla in sospeso',
       !B.testo().includes('in sospeso') && !B.testo().includes('Non lo so ancora'), B.testo().slice(0, 400));
     const foglio = [...document.querySelectorAll('div')].find(d => d.style.zIndex === '800');
-    // Sette bottoni: i sei cantieri piu' "Non si rifattura (DELTAgroup)".
+    // Otto bottoni: i sette cantieri piu' "Non si rifattura (DELTAgroup)".
     // Il materiale che resta a carico nostro ha la sua voce: e' una scelta,
     // non un rinvio.
     B.ok('si sceglie fra i cantieri e "Non si rifattura", nient\'altro',
-      foglio && foglio.querySelectorAll('button').length === 7
+      foglio && foglio.querySelectorAll('button').length === 8
         && [...foglio.querySelectorAll('button')].some(b => /Non si rifattura/.test(b.textContent)),
       foglio ? [...foglio.querySelectorAll('button')].map(b => b.textContent).join(' | ') : 'foglio non trovato');
     await B.cliccaEsatto('Serfontana');

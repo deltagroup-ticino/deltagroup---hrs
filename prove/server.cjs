@@ -44,6 +44,7 @@ function seed() {
       { codice:'ADRIAN', nome:'Adrian', attiva:true, ordine:10, ccg_pct:1.5, speciale:null },
       { codice:'AS', nome:'Stadio Lugano — AS', attiva:true, ordine:20, ccg_pct:1.5, speciale:null },
       { codice:'BELOEDIL', nome:'Beloedil SA', attiva:true, ordine:30, ccg_pct:0, speciale:null },
+      { codice:'CA', nome:'Stadio Lugano — Controllo accessi', attiva:true, ordine:35, ccg_pct:1.5, speciale:null },
       { codice:'PS', nome:'Stadio Lugano — PS', attiva:true, ordine:40, ccg_pct:1.5, speciale:null },
       { codice:'SERFONTANA', nome:'Serfontana', attiva:true, ordine:50, ccg_pct:1.5, speciale:null },
       { codice:'T2', nome:'Stadio Lugano — Tappa 2', attiva:true, ordine:60, ccg_pct:1.5, speciale:null },

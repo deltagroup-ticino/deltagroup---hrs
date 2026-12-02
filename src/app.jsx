@@ -2420,6 +2420,7 @@ const RIF_COLORI = {
   ADRIAN:    { bg:'#7c3aed', light:'#f5f3ff', border:'#ddd6fe' },
   SERFONTANA:{ bg:'#0891b2', light:'#ecfeff', border:'#a5f3fc' },
   BELOEDIL:  { bg:'#d97706', light:'#fffbeb', border:'#fde68a' },
+  CA:        { bg:'#65a30d', light:'#f7fee7', border:'#d9f99d' },
   DELTA:     { bg:'#6b7280', light:'#f3f4f6', border:'#d1d5db' },
 };
 const rifCol = cod => RIF_COLORI[cod] || { bg:'#6b7280', light:'#f3f4f6', border:'#e5e7eb' };
