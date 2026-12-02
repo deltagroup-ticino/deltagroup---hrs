@@ -87,16 +87,27 @@
     B.uguale('ora risulta confermata', d9.find(r => r.nr === '200000').assegnata_da, 'JAS');
     B.ok('il bottone non chiede piu\' conferma', (bottoneRiga('Nastro isolante') || {}).textContent === 'Tappa 2');
 
-    // ── PROVA 10 — rimettere in sospeso ───────────────────────────────
-    B.prova('10. Rimettere una riga in sospeso');
+    // ── PROVA 10 — niente sospesi: si corregge, non si svuota ─────────
+    B.prova('10. Una riga assegnata si sposta, non si lascia in sospeso');
     bottoneRiga('Geomalta').click();
     await B.finche(() => B.testo().includes('A chi si rifattura?'), 'foglio sulla geomalta');
-    await B.cliccaEsatto('Non lo so ancora — lascia in sospeso');
+    B.ok('il foglio non offre di lasciarla in sospeso',
+      !B.testo().includes('in sospeso') && !B.testo().includes('Non lo so ancora'), B.testo().slice(0, 400));
+    const foglio = [...document.querySelectorAll('div')].find(d => d.style.zIndex === '800');
+    // Sette bottoni: i sei cantieri piu' "Non si rifattura (DELTAgroup)".
+    // Il materiale che resta a carico nostro ha la sua voce: e' una scelta,
+    // non un rinvio.
+    B.ok('si sceglie fra i cantieri e "Non si rifattura", nient\'altro',
+      foglio && foglio.querySelectorAll('button').length === 7
+        && [...foglio.querySelectorAll('button')].some(b => /Non si rifattura/.test(b.textContent)),
+      foglio ? [...foglio.querySelectorAll('button')].map(b => b.textContent).join(' | ') : 'foglio non trovato');
+    await B.cliccaEsatto('Serfontana');
     await B.finche(() => !B.testo().includes('A chi si rifattura?'), 'chiusura del foglio');
     const d10 = await righeDb();
-    B.uguale('la destinazione e\' stata tolta', d10.find(r => r.nr === '20000').destinazione, 'null');
-    B.uguale('e non risulta piu\' assegnata', d10.find(r => r.nr === '20000').assegnata_da, 'null');
-    B.ok('il bottone torna a chiedere il cantiere', (bottoneRiga('Geomalta') || {}).textContent === 'Scegli il cantiere');
+    B.uguale('la riga si e\' spostata sul cantiere nuovo', d10.find(r => r.nr === '20000').destinazione, 'SERFONTANA');
+    B.ok('resta assegnata', !!d10.find(r => r.nr === '20000').assegnata_da);
+    B.ok('il bottone mostra il cantiere nuovo', (bottoneRiga('Geomalta') || {}).textContent === 'Serfontana');
+    B.ok('non e\' tornata fra quelle da indicare', B.testo().includes('2 articoli da indicare'), B.testo().slice(0, 200));
 
     // ── PROVA 11 — quello che JAS non puo' fare ───────────────────────
     B.prova('11. Dall\'app di JAS non si tocca il resto');

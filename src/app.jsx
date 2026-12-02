@@ -2490,9 +2490,8 @@ function VistaRifatturazioni() {
   const assegna = async (listaRighe, codice) => {
     if (!listaRighe.length) return;
     setSalvando(true);
-    const patch = codice === null
-      ? { destinazione:null, rifatturare:'si', assegnata_da:null, assegnata_at:null }
-      : { destinazione:codice, rifatturare: destMap[codice] && destMap[codice].speciale === 'esclusa' ? 'no' : 'si', assegnata_da:'JAS', assegnata_at:new Date().toISOString() };
+    // Si assegna, non si toglie: dall'app ogni riga esce con un cantiere.
+    const patch = { destinazione:codice, rifatturare: destMap[codice] && destMap[codice].speciale === 'esclusa' ? 'no' : 'si', assegnata_da:'JAS', assegnata_at:new Date().toISOString() };
     const ids = listaRighe.map(r => r.id);
     setRighe(rs => rs.map(r => ids.includes(r.id) ? { ...r, ...patch } : r));
     try {
@@ -2668,10 +2667,8 @@ function VistaRifatturazioni() {
                 </button>
               );
             })}
-            <button onClick={() => assegna(sheet.righe, null)} disabled={salvando}
-              style={{ width:'100%', padding:'0.8rem', marginTop:6, borderRadius:14, border:'2px dashed #d1d5db', background:'#fff', color:'#9ca3af', fontWeight:700, fontSize:'0.85rem', cursor:'pointer' }}>
-              Non lo so ancora — lascia in sospeso
-            </button>
+            {/* Niente "in sospeso": ogni riga finisce su un cantiere. Si
+                sbaglia? si ritocca la riga e si sceglie un'altra destinazione. */}
           </div>
         </div>
       )}

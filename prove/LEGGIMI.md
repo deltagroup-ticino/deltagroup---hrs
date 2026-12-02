@@ -21,7 +21,8 @@ Lato JAS — `prove-hrs.js`
 7. la fattura caricata in ufficio arriva nell'app, raggruppata per ritiro
 8. "Tutti a…" su un gruppo intero
 9. conferma di una proposta automatica
-10. "Non lo so ancora" rimette la riga in sospeso
+10. una riga assegnata si sposta su un altro cantiere: dall'app non
+    si puo' lasciare niente in sospeso
 11. quello che dall'app di JAS **non** si puo' fare (importi, caricamenti,
     cancellazioni): deve essere rifiutato
 12. fattura completata: passa fra le "Fatte"
