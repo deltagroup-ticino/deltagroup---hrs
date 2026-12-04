@@ -15,6 +15,8 @@ Lato ufficio — `prove-plan.js`
 4. stessa fattura caricata due volte
 5. quadratura che non torna
 6. riga aggiunta a mano
+7. fattura trascinata dentro: evidenziazione, file non PDF
+   rifiutato, lettura identica a quella del bottone
 
 Lato JAS — `prove-hrs.js`
 
