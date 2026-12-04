@@ -43,6 +43,22 @@ window.Banco = (function () {
     input.files = dt.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
+  // Trascinamento: si costruisce un DataTransfer vero e si mandano gli
+  // eventi del browser. Ritorna la funzione che lascia cadere il file,
+  // cosi' si puo' controllare anche cosa si vede mentre si tiene sopra.
+  function trascinaFile(file) {
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    const input = document.querySelector('input[type=file]');
+    const bersaglio = (input && input.parentElement) || document.body;
+    const manda = tipo => bersaglio.dispatchEvent(new DragEvent(tipo, { bubbles: true, cancelable: true, dataTransfer: dt }));
+    manda('dragenter'); manda('dragover');
+    return () => manda('drop');
+  }
+  async function trascinaPdf(nomeFile) {
+    const blob = await (await fetch(nomeFile)).blob();
+    return trascinaFile(new File([blob], nomeFile.replace('/', ''), { type: 'application/pdf' }));
+  }
   const dump = async () => (await fetch('/dump')).json();
   const reset = () => fetch('/reset', { method: 'POST' });
   const sql = (ruolo, corpo) => fetch('/db', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ ...corpo, role: ruolo }) }).then(r => r.json());
@@ -81,5 +97,5 @@ window.Banco = (function () {
     bottoneEsatto(t).click();
     await aspetta(260);
   }
-  return { testo, aspetta, finche, bottone, bottoneEsatto, clicca, cliccaEsatto, cliccaTesto, elementoCliccabile, scegliSelect, scriviInput, caricaPdf, dump, reset, sql, prova, ok, uguale, fine };
+  return { testo, aspetta, finche, bottone, bottoneEsatto, clicca, cliccaEsatto, cliccaTesto, elementoCliccabile, scegliSelect, scriviInput, caricaPdf, trascinaFile, trascinaPdf, dump, reset, sql, prova, ok, uguale, fine };
 })();

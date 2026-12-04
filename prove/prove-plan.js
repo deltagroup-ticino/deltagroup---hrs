@@ -130,6 +130,28 @@
     B.uguale('destinazione', manuale && manuale.destinazione, 'DELTA');
     B.ok('nel riepilogo risulta non rifatturata', B.testo().includes('non si rifattura'), B.testo().slice(-400));
 
+    // ── PROVA 7 — la fattura si trascina dentro ───────────────────────
+    B.prova('7. Fattura trascinata nella pagina');
+    // Prima un file che non e' un PDF: deve essere rifiutato, non letto.
+    const lasciaTesto = B.trascinaFile(new File(['non sono una fattura'], 'appunti.txt', { type: 'text/plain' }));
+    // L'evidenziazione arriva al ridisegno, non nello stesso istante
+    // dell'evento: si aspetta, come fa l'occhio di chi trascina.
+    await B.finche(() => B.testo().includes('Lascia qui le fatture'), 'evidenziazione del trascinamento', 5000);
+    B.ok('mentre si tiene sopra, la pagina lo dice', B.testo().includes('Lascia qui le fatture'));
+    lasciaTesto();
+    await B.finche(() => B.testo().includes('Si caricano solo PDF'), 'avviso sul file sbagliato', 8000);
+    B.ok('il file che non e\' un PDF viene rifiutato', B.testo().includes('Si caricano solo PDF'));
+    B.ok('e non parte nessuna lettura', !B.testo().includes('Fatture lette'), B.testo().slice(0, 300));
+    B.ok('l\'evidenziazione sparisce dopo il rilascio', !B.testo().includes('Lascia qui le fatture'));
+    // Ora la fattura vera, trascinata.
+    const lasciaPdf = await B.trascinaPdf('/f1.pdf');
+    await B.finche(() => B.testo().includes('Lascia qui le fatture'), 'evidenziazione col PDF', 5000);
+    B.ok('la pagina si prepara a riceverla', B.testo().includes('Lascia qui le fatture'));
+    lasciaPdf();
+    await B.finche(() => B.testo().includes('Fatture lette'), 'anteprima della fattura trascinata', 25000);
+    B.ok('legge il fornitore come col bottone', B.testo().includes('Edilgroup SA'), B.testo().slice(0, 300));
+    B.ok('legge le stesse 19 righe', B.testo().includes('19 righe'));
+
     B.fine(null);
   } catch (e) {
     B.ok('la prova e\' arrivata in fondo', false, e && e.message || e);
