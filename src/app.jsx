@@ -96,35 +96,53 @@ const rigaOperatore = (agentId, nome) => `op:${agentId}:${nome}`;
 // Ordine: prima i nostri, poi gli interinali, in fondo il controllo
 // accessi; dentro ogni gruppo in ordine alfabetico.
 export function righeDelGiorno(turniDb, agMap, ca = new Set()) {
-  const seen=new Set();
+  // Chi ha piu' turni nel giorno (es. Controllo Accessi 1 + 2, Paolo
+  // 07.12.2026) resta su una riga sola, con una fascia per turno: prima
+  // il secondo turno spariva e le sue ore restavano fuori dal rapporto.
+  const righe=new Map();
   // Prima i turni di sempre, poi il controllo accessi: chi e' pianificato
   // su tutti e due resta in cima, insieme agli altri.
   const turni=(turniDb||[]).filter(turnoDelGiorno)
     .sort((a,b)=>(ca.has(a.service_id)?1:0)-(ca.has(b.service_id)?1:0));
   // In fondo all'elenco prima gli interinali, poi il controllo accessi.
   const rango=r=>r.ca?2:r.agenzia?1:0;
-  const agGiorno=turni.flatMap(s=>{
+  const aggiungi=(id,s,riga)=>{
+    const fascia={inizio:s.start_time?s.start_time.slice(0,5):null,fine:s.end_time?s.end_time.slice(0,5):null};
+    const r=righe.get(id);
+    if(!r){righe.set(id,{...riga,id,extra:false,ca:ca.has(s.service_id),fasce:[fascia]});return;}
+    // Stesso orario due volte (nome ripetuto sul turno): resta una fascia.
+    if(!r.fasce.some(f=>f.inizio===fascia.inizio&&f.fine===fascia.fine))r.fasce.push(fascia);
+  };
+  turni.forEach(s=>{
     const ag=agMap[s.agent_id];
-    if(!ag)return[];
-    const base={shift_inizio:s.start_time?s.start_time.slice(0,5):null,shift_fine:s.end_time?s.end_time.slice(0,5):null,extra:false,ca:ca.has(s.service_id)};
+    if(!ag)return;
     // Interinali: una riga per ogni nome scritto sul turno in PLAN.
     const ops=eAgenzia(ag.name)?operatoriTurno(s):[];
     if(ops.length){
       const sigla=siglaAgenzia(ag.name);
-      return ops.map(op=>{
+      ops.forEach(op=>{
         const nome=`${sigla} - ${op}`;
-        const id=rigaOperatore(ag.id,nome);
-        if(seen.has(id))return null;
-        seen.add(id);
-        return{...base,id,nome,agenteId:ag.id,agenzia:true};
-      }).filter(Boolean);
+        aggiungi(rigaOperatore(ag.id,nome),s,{nome,agenteId:ag.id,agenzia:true});
+      });
+      return;
     }
     // Agenzia senza nomi indicati: resta la riga dell'agenzia, come prima.
-    if(seen.has(ag.id))return[];
-    seen.add(ag.id);
-    return[{...base,id:ag.id,nome:ag.name,agenzia:eAgenzia(ag.name)}];
+    aggiungi(ag.id,s,{nome:ag.name,agenzia:eAgenzia(ag.name)});
+  });
+  return [...righe.values()].map(r=>{
+    r.fasce.sort((a,b)=>String(a.inizio||'').localeCompare(String(b.inizio||'')));
+    // Il "piano" della riga va dall'inizio della prima fascia alla fine dell'ultima.
+    return{...r,shift_inizio:r.fasce[0].inizio,shift_fine:r.fasce[r.fasce.length-1].fine};
   }).sort((a,b)=>rango(a)-rango(b)||a.nome.localeCompare(b.nome,'it'));
-  return agGiorno;
+}
+// Come si scrive il piano di una riga: "06:30–12:30 · 12:30–18:00".
+export const pianoRiga=r=>(r.fasce&&r.fasce.length>1?r.fasce:[{inizio:r.shift_inizio,fine:r.shift_fine}]).map(f=>`${f.inizio}–${f.fine}`).join(' · ');
+// Valori di partenza della riga: una fascia per turno di PLAN.
+export function datiIniziali(r) {
+  if(r.fasce&&r.fasce.length>1)
+    // La pausa di 30 minuti di sempre sta sulla prima fascia, una volta sola.
+    return{segmenti:r.fasce.map((f,i)=>({area:null,inizio:f.inizio||'07:00',fine:f.fine||'17:00',pausa:i===0?'30':'0'})),nota:''};
+  return{inizio:r.shift_inizio||'07:00',fine:r.shift_fine||'17:00',pausa:'30'};
 }
 // La riga a cui appartiene una voce di rapporto gia' salvata.
 export function chiaveRigaEntry(e, agMap) {
@@ -1064,7 +1082,7 @@ function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavora
           <div>
             <div style={{ fontWeight:800, fontSize:'1.1rem', color:'#111827' }}>{agente.nome}</div>
             {agente.extra && <span style={{ background:'#ffedd5', color:'#c2410c', fontSize:'0.7rem', padding:'2px 8px', borderRadius:99, fontWeight:600 }}>aggiunto</span>}
-            {agente.shift_inizio && <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:3 }}>Pianificato: {agente.shift_inizio}–{agente.shift_fine}</div>}
+            {agente.shift_inizio && <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:3 }}>Pianificato: {pianoRiga(agente)}</div>}
           </div>
           <button onClick={onChiudi} style={{ width:36, height:36, borderRadius:'50%', background:'#f3f4f6', border:'none', fontSize:'1.3rem', cursor:'pointer', fontWeight:700, flexShrink:0 }}>×</button>
         </div>
@@ -1820,7 +1838,7 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
                     {ag.nome}
                     {ag.ca && <span style={{ background:'#f7fee7', color:'#4d7c0f', border:'1px solid #d9f99d', fontSize:'0.62rem', padding:'1px 7px', borderRadius:99, fontWeight:700, marginLeft:6, whiteSpace:'nowrap' }}>Controllo accessi</span>}
                   </div>
-                  {ag.shift_inizio && <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:1 }}>Piano: {ag.shift_inizio}–{ag.shift_fine}</div>}
+                  {ag.shift_inizio && <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:1 }}>Piano: {pianoRiga(ag)}</div>}
                 </div>
                 <span style={{ color:'#9ca3af', display:'inline-flex', alignItems:'center' }}><Icon name="chevronRight" size={18}/></span>
               </button>
@@ -3514,7 +3532,7 @@ export default function App() {
 
       if (!rData) {
         const dIniz={};
-        agGiorno.forEach(ag=>{dIniz[ag.id]={inizio:ag.shift_inizio||'07:00',fine:ag.shift_fine||'17:00',pausa:'30'};});
+        agGiorno.forEach(ag=>{dIniz[ag.id]=datiIniziali(ag);});
         setDatiAgenti(dIniz); setInviato(false);
       } else {
         setInviato(true);
