@@ -16,7 +16,7 @@ execFileSync(path.join(__dirname, '..', 'node_modules', '.bin', 'esbuild'),
    '--bundle', '--format=cjs', '--jsx=automatic', '--platform=node',
    '--define:process.env.NODE_ENV="production"', '--outfile=' + pacco],
   { stdio: ['ignore', 'ignore', 'inherit'] });
-const { righeDelGiorno, chiaveRigaEntry } = require(pacco);
+const { righeDelGiorno, chiaveRigaEntry, datiIniziali, pianoRiga } = require(pacco);
 
 let ok = 0, ko = 0;
 const prova = t => console.log('\n── ' + t + ' ' + '─'.repeat(Math.max(0, 62 - t.length)));
@@ -94,6 +94,31 @@ righe = righeDelGiorno([turno('t2','ag-tps',{ operatori:['Rossi Vasco','Finardi 
 uguale('la chiave coincide con la riga dell\'elenco',
   chiaveRigaEntry(e1, AG), righe.find(r=>r.nome==='TPS - Rossi Vasco').id);
 uguale('per i nostri la chiave resta il collaboratore', chiaveRigaEntry(e3, AG), 'ag-barone');
+
+// ── PROVA 6 — due turni della stessa persona (Paolo 07.12.2026) ──────
+prova('6. Controllo Accessi 1 + 2 alla stessa persona: una riga, due fasce');
+const CA2 = new Set(['svc-ca1','svc-ca2']);
+righe = righeDelGiorno([
+  turno('c2','ag-aksoz',{ service_id:'svc-ca2', start_time:'12:30:00', end_time:'18:00:00' }),
+  turno('c1','ag-aksoz',{ service_id:'svc-ca1', start_time:'06:30:00', end_time:'12:30:00' }),
+], AG, CA2);
+uguale('una riga sola per la persona', righe.length, 1);
+uguale('due fasce, la mattina prima', righe[0].fasce.map(f=>f.inizio+'-'+f.fine).join(' '), '06:30-12:30 12:30-18:00');
+uguale('il piano mostra le due fasce', pianoRiga(righe[0]), '06:30–12:30 · 12:30–18:00');
+let di = datiIniziali(righe[0]);
+uguale('la riga parte con due fasce compilate', (di.segmenti||[]).map(f=>f.inizio+'-'+f.fine).join(' '), '06:30-12:30 12:30-18:00');
+uguale('pausa di 30 minuti solo sulla prima fascia', di.segmenti.map(f=>f.pausa).join(','), '30,0');
+dice('area da scegliere per ogni fascia, come sempre', di.segmenti.every(f=>f.area===null));
+righe = righeDelGiorno([turno('t1','ag-barone')], AG, CA);
+di = datiIniziali(righe[0]);
+uguale('con un turno solo la riga resta come prima', JSON.stringify(di), JSON.stringify({inizio:'07:30',fine:'17:00',pausa:'30'}));
+uguale('e il piano anche', pianoRiga(righe[0]), '07:30–17:00');
+righe = righeDelGiorno([
+  turno('t1','ag-tps',{ operatori:['Rossi Vasco'], start_time:'08:00:00', end_time:'12:00:00' }),
+  turno('t2','ag-tps',{ operatori:['Rossi Vasco'], start_time:'13:00:00', end_time:'17:00:00' }),
+], AG, CA);
+uguale('nome ripetuto sullo stesso turno: una fascia sola', righeDelGiorno([turno('t2','ag-tps',{ operatori:['Rossi Vasco','Rossi Vasco'] })], AG, CA)[0].fasce.length, 1);
+uguale('interinale su due turni: una riga con due fasce', righe.length+' '+righe[0].fasce.length, '1 2');
 
 console.log(`\n${ko ? '✗' : '✓'} ${ok} verifiche passate, ${ko} fallite\n`);
 fs.rmSync(tmp, { recursive:true, force:true });
