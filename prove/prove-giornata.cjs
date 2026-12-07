@@ -120,6 +120,24 @@ righe = righeDelGiorno([
 uguale('nome ripetuto sullo stesso turno: una fascia sola', righeDelGiorno([turno('t2','ag-tps',{ operatori:['Rossi Vasco','Rossi Vasco'] })], AG, CA)[0].fasce.length, 1);
 uguale('interinale su due turni: una riga con due fasce', righe.length+' '+righe[0].fasce.length, '1 2');
 
+// ── PROVA 7 — telefono degli operatori (Paolo 07.12.2026) ─────────────
+prova('7. Il telefono scritto in PLAN arriva sulla riga, non nel rapporto');
+righe = righeDelGiorno([turno('t2','ag-tps',{ operatori:['Rossi Vasco','Finardi Eugenio'],
+  operatori_tel:{ 'Rossi Vasco':' +41 79 123 45 67 ' } })], AG, CA);
+uguale('Rossi ha il suo numero', righe.find(r=>r.nome==='TPS - Rossi Vasco').telefono, '+41 79 123 45 67');
+uguale('Finardi senza numero: nessun numero', righe.find(r=>r.nome==='TPS - Finardi Eugenio').telefono, undefined);
+dice('i valori di partenza del rapporto non contengono il numero',
+  !JSON.stringify(datiIniziali(righe[0])).includes('123'));
+righe = righeDelGiorno([turno('t2','ag-tps',{ operatori:['Rossi Vasco'], operatori_tel:'{"Rossi Vasco":"079 1"}' })], AG, CA);
+uguale('numero arrivato come testo: si legge lo stesso', righe[0].telefono, '079 1');
+righe = righeDelGiorno([turno('t2','ag-tps',{ operatori:['Rossi Vasco'] })], AG, CA);
+uguale('turni senza la colonna: nessun numero, nessun errore', righe[0].telefono, undefined);
+// Le voci salvate del rapporto si compongono campo per campo: il blocco
+// che le costruisce non deve mai nominare il telefono.
+const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.jsx'), 'utf8');
+const invio = src.slice(src.indexOf('const doInvia = async'), src.indexOf("hrs_report_revisions"));
+dice('l\'invio del rapporto non legge il telefono', invio.length > 1000 && !/telefono/.test(invio));
+
 console.log(`\n${ko ? '✗' : '✓'} ${ok} verifiche passate, ${ko} fallite\n`);
 fs.rmSync(tmp, { recursive:true, force:true });
 process.exit(ko ? 1 : 0);

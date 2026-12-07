@@ -61,6 +61,8 @@ G5. riaprendo il rapporto le ore tornano all'operatore giusto: due
     operatori non diventano il turno spezzato di una persona sola
 G6. due turni della stessa persona nello stesso giorno (Controllo
     Accessi 1 + 2): una riga, due fasce gia' compilate, pausa sulla prima
+G7. il telefono dell'operatore scritto in PLAN arriva sulla riga (Copia /
+    Chiama nella scheda) e non entra mai nel rapporto inviato
 
 ## Come si rilancia
 

@@ -90,6 +90,14 @@ const operatoriTurno = s => {
 // Identita' della riga: per gli interinali il collaboratore di PLAN e' lo
 // stesso per tutti, a distinguerli e' il nome scritto sul turno.
 const rigaOperatore = (agentId, nome) => `op:${agentId}:${nome}`;
+// Telefoni degli operatori (Paolo 07.12.2026): {nome: numero} scritto in
+// PLAN sul turno. Serve solo a chiamarli: non entra mai nel rapporto
+// (le voci del rapporto si compongono campo per campo, senza telefono).
+const telefoniTurno = s => {
+  let v = s && s.operatori_tel;
+  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = null; } }
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+};
 
 // L'elenco del giorno come lo vede JAS, a partire dai turni di PLAN.
 // Fuori dal componente perche' e' solo conti: cosi' si puo' provare.
@@ -110,6 +118,7 @@ export function righeDelGiorno(turniDb, agMap, ca = new Set()) {
     const fascia={inizio:s.start_time?s.start_time.slice(0,5):null,fine:s.end_time?s.end_time.slice(0,5):null};
     const r=righe.get(id);
     if(!r){righe.set(id,{...riga,id,extra:false,ca:ca.has(s.service_id),fasce:[fascia]});return;}
+    if(!r.telefono&&riga.telefono)r.telefono=riga.telefono;
     // Stesso orario due volte (nome ripetuto sul turno): resta una fascia.
     if(!r.fasce.some(f=>f.inizio===fascia.inizio&&f.fine===fascia.fine))r.fasce.push(fascia);
   };
@@ -122,7 +131,8 @@ export function righeDelGiorno(turniDb, agMap, ca = new Set()) {
       const sigla=siglaAgenzia(ag.name);
       ops.forEach(op=>{
         const nome=`${sigla} - ${op}`;
-        aggiungi(rigaOperatore(ag.id,nome),s,{nome,agenteId:ag.id,agenzia:true});
+        const tel=String(telefoniTurno(s)[op]||'').trim();
+        aggiungi(rigaOperatore(ag.id,nome),s,{nome,agenteId:ag.id,agenzia:true,...(tel?{telefono:tel}:{})});
       });
       return;
     }
@@ -172,6 +182,8 @@ const MON_SHORT = ['Gen','Feb','Mar','Apr','Mag','Giu','Lug','Ago','Set','Ott','
 // stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"
 // strokeLinejoin="round" fill="none". Il colore eredita da currentColor.
 const ICON_PATHS = {
+  phone:     '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/>',
+  copy:      '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   // Navigazione
   oggi:      '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 12h6"/><path d="M9 15h6"/><path d="M9 18h4"/>',
   calendar:  '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4"/><path d="M16 3v4"/><path d="M3 10h18"/><path d="M8 14h2"/><path d="M14 14h2"/>',
@@ -1021,6 +1033,27 @@ function StatusBanner({ reportOggi, reportIeri }) {
 }
 
 // ── MODALE AGENTE ────────────────────────────────────────────────────────────
+// Numero dell'operatore interinale: copiabile e chiamabile. Solo a schermo.
+function TelefonoOperatore({ numero }) {
+  const [copiato, setCopiato] = useState(false);
+  const copia = async () => {
+    try { await navigator.clipboard.writeText(numero); }
+    catch (e) {
+      // Browser vecchi o pagina non sicura: si copia dal campo nascosto.
+      const t = document.createElement('textarea'); t.value = numero; document.body.appendChild(t); t.select();
+      try { document.execCommand('copy'); } catch (e2) {} document.body.removeChild(t);
+    }
+    setCopiato(true); setTimeout(() => setCopiato(false), 1800);
+  };
+  const btn = { display:'inline-flex', alignItems:'center', gap:5, background:'#f3f4f6', border:'1px solid #e5e7eb', color:'#111827', fontSize:'0.78rem', fontWeight:600, padding:'5px 10px', borderRadius:8, cursor:'pointer', textDecoration:'none' };
+  return (
+    <div style={{ display:'flex', alignItems:'center', gap:6, marginTop:6, flexWrap:'wrap' }}>
+      <span style={{ fontSize:'0.85rem', color:'#111827', fontWeight:600, fontVariantNumeric:'tabular-nums' }}>{numero}</span>
+      <button type="button" onClick={copia} style={btn}><Icon name={copiato?'check':'copy'} size={14}/>{copiato?'Copiato':'Copia'}</button>
+      <a href={`tel:${numero.replace(/[^\d+]/g,'')}`} style={btn}><Icon name="phone" size={14}/>Chiama</a>
+    </div>
+  );
+}
 function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavorazioni }) {
   // Aree presenti nei segmenti correnti (per riconoscere legacy come GF in rapporti storici).
   const areeCorrenti = [dati.area, ...(dati.segmenti||[]).map(s=>s.area)].filter(Boolean);
@@ -1083,6 +1116,7 @@ function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavora
             <div style={{ fontWeight:800, fontSize:'1.1rem', color:'#111827' }}>{agente.nome}</div>
             {agente.extra && <span style={{ background:'#ffedd5', color:'#c2410c', fontSize:'0.7rem', padding:'2px 8px', borderRadius:99, fontWeight:600 }}>aggiunto</span>}
             {agente.shift_inizio && <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:3 }}>Pianificato: {pianoRiga(agente)}</div>}
+            {agente.telefono && <TelefonoOperatore numero={agente.telefono}/>}
           </div>
           <button onClick={onChiudi} style={{ width:36, height:36, borderRadius:'50%', background:'#f3f4f6', border:'none', fontSize:'1.3rem', cursor:'pointer', fontWeight:700, flexShrink:0 }}>×</button>
         </div>
@@ -1839,6 +1873,7 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
                     {ag.ca && <span style={{ background:'#f7fee7', color:'#4d7c0f', border:'1px solid #d9f99d', fontSize:'0.62rem', padding:'1px 7px', borderRadius:99, fontWeight:700, marginLeft:6, whiteSpace:'nowrap' }}>Controllo accessi</span>}
                   </div>
                   {ag.shift_inizio && <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:1 }}>Piano: {pianoRiga(ag)}</div>}
+                  {ag.telefono && <div style={{ fontSize:'0.72rem', color:'#6b7280', marginTop:1, display:'inline-flex', alignItems:'center', gap:4 }}><Icon name="phone" size={12}/>{ag.telefono}</div>}
                 </div>
                 <span style={{ color:'#9ca3af', display:'inline-flex', alignItems:'center' }}><Icon name="chevronRight" size={18}/></span>
               </button>
