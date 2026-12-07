@@ -41,6 +41,25 @@ B4. smistate le 12 bolle del PS, il resoconto di ottobre viene identico a
 B5. il listino si modifica da PLAN
 B6. la scheda Conti: speso, rifatturato, margine, costo DELTA, netto
 
+L'elenco della giornata — `prove-giornata.cjs`
+
+Niente browser e niente database: si impacchetta `src/app.jsx` con esbuild
+e si chiamano le due funzioni che costruiscono le righe che JAS vede
+(`righeDelGiorno`, `chiaveRigaEntry`).
+
+```sh
+node prove/prove-giornata.cjs
+```
+
+G1. un turno dell'agenzia interinale con due nomi diventa due righe
+    ("TPS - Rossi Vasco"), attaccate al collaboratore di PLAN
+G2. agenzia senza nomi: resta la riga dell'agenzia, come prima
+G3. l'ordine: prima i nostri, poi gli interinali, in fondo il controllo
+    accessi
+G4. due turni dell'agenzia nello stesso giorno, orari diversi
+G5. riaprendo il rapporto le ore tornano all'operatore giusto: due
+    operatori non diventano il turno spezzato di una persona sola
+
 ## Come si rilancia
 
 Servono i file generati, che non stanno nel repo:

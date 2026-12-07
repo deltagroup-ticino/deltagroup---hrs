@@ -69,6 +69,68 @@ const isoDate = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0'
 // I turni di oggi e dei giorni futuri passano sempre: il collegamento con la
 // pianificazione resta attivo in tempo reale.
 const turnoDelGiorno = s => !s || !s.created_at || String(s.created_at).slice(0,10) <= s.date;
+
+// ── Personale interinale (Paolo 07.12.2026) ──────────────────────────────
+// In PLAN l'agenzia e' un collaboratore solo (oggi la TPS): i nomi delle
+// persone che manda si scrivono sul turno, nel campo "Operatori". Qui ogni
+// nome diventa una riga a se': "TPS - Rossi Vasco", con le sue ore e la sua
+// area, e il nominativo finisce sul foglio del cliente.
+const AGENZIE = [/\bTPS\b/i];
+const eAgenzia = nome => AGENZIE.some(r => r.test(nome || ''));
+// "TPS (Team Personnel Solution SA)" -> "TPS"
+const siglaAgenzia = nome => String(nome||'').split('(')[0].trim() || String(nome||'').trim();
+// I nomi scritti sul turno in PLAN. Elenco vuoto = nessun nome indicato:
+// la riga resta quella dell'agenzia, come prima.
+const operatoriTurno = s => {
+  const v = s && s.operatori;
+  let arr = Array.isArray(v) ? v : [];
+  if (!Array.isArray(v) && typeof v === 'string' && v.trim()) { try { const p = JSON.parse(v); if (Array.isArray(p)) arr = p; } catch(e){} }
+  return arr.map(n => String(n||'').trim()).filter(Boolean);
+};
+// Identita' della riga: per gli interinali il collaboratore di PLAN e' lo
+// stesso per tutti, a distinguerli e' il nome scritto sul turno.
+const rigaOperatore = (agentId, nome) => `op:${agentId}:${nome}`;
+
+// L'elenco del giorno come lo vede JAS, a partire dai turni di PLAN.
+// Fuori dal componente perche' e' solo conti: cosi' si puo' provare.
+// Ordine: prima i nostri, poi gli interinali, in fondo il controllo
+// accessi; dentro ogni gruppo in ordine alfabetico.
+export function righeDelGiorno(turniDb, agMap, ca = new Set()) {
+  const seen=new Set();
+  // Prima i turni di sempre, poi il controllo accessi: chi e' pianificato
+  // su tutti e due resta in cima, insieme agli altri.
+  const turni=(turniDb||[]).filter(turnoDelGiorno)
+    .sort((a,b)=>(ca.has(a.service_id)?1:0)-(ca.has(b.service_id)?1:0));
+  // In fondo all'elenco prima gli interinali, poi il controllo accessi.
+  const rango=r=>r.ca?2:r.agenzia?1:0;
+  const agGiorno=turni.flatMap(s=>{
+    const ag=agMap[s.agent_id];
+    if(!ag)return[];
+    const base={shift_inizio:s.start_time?s.start_time.slice(0,5):null,shift_fine:s.end_time?s.end_time.slice(0,5):null,extra:false,ca:ca.has(s.service_id)};
+    // Interinali: una riga per ogni nome scritto sul turno in PLAN.
+    const ops=eAgenzia(ag.name)?operatoriTurno(s):[];
+    if(ops.length){
+      const sigla=siglaAgenzia(ag.name);
+      return ops.map(op=>{
+        const nome=`${sigla} - ${op}`;
+        const id=rigaOperatore(ag.id,nome);
+        if(seen.has(id))return null;
+        seen.add(id);
+        return{...base,id,nome,agenteId:ag.id,agenzia:true};
+      }).filter(Boolean);
+    }
+    // Agenzia senza nomi indicati: resta la riga dell'agenzia, come prima.
+    if(seen.has(ag.id))return[];
+    seen.add(ag.id);
+    return[{...base,id:ag.id,nome:ag.name,agenzia:eAgenzia(ag.name)}];
+  }).sort((a,b)=>rango(a)-rango(b)||a.nome.localeCompare(b.nome,'it'));
+  return agGiorno;
+}
+// La riga a cui appartiene una voce di rapporto gia' salvata.
+export function chiaveRigaEntry(e, agMap) {
+  const a = agMap && agMap[e.agent_id];
+  return (a && eAgenzia(a.name)) ? rigaOperatore(e.agent_id, e.agent_name) : e.agent_id;
+}
 const fmtDateLong = iso => { if (!iso) return ''; const d = new Date(iso+'T12:00:00'); const DN=['Dom','Lun','Mar','Mer','Gio','Ven','Sab'],MN=['Gen','Feb','Mar','Apr','Mag','Giu','Lug','Ago','Set','Ott','Nov','Dic']; return `${DN[d.getDay()]} ${d.getDate()} ${MN[d.getMonth()]} ${d.getFullYear()}`; };
 const fmtDateShort = iso => { if (!iso) return ''; const [y,m,d] = iso.split('-'); return `${d}/${m}/${y}`; };
 const fmtTime = t => { if (!t) return '—'; const ts = String(t); return ts.length >= 5 ? ts.slice(0,5) : ts; };
@@ -1398,7 +1460,9 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
         const d = datiAgenti[ag.id]||{};
         const isMan = ag.extra && typeof ag.id === 'string' && ag.id.startsWith('extra_');
         const base = {
-          agent_id: isMan ? null : ag.id,
+          // Gli interinali vanno sul collaboratore dell'agenzia; il nome
+          // della persona viaggia nel nome della riga.
+          agent_id: isMan ? null : (ag.agenteId || ag.id),
           agent_name: ag.nome,
           is_extra: ag.extra||false,
           shift_inizio: ag.shift_inizio||null,
@@ -1900,7 +1964,13 @@ function VistaSettimana({ shiftsSettimana, agentiDB, reports, ignoredDates, onSe
       passatiSenzaRapporto.unshift({d,iso});
   }
   const renderGiorno=(d,iso,mancante=false)=>{
-    const nomi=[...new Set(shiftsSettimana.filter(s=>s.date===iso).map(s=>agMap[s.agent_id]?.name).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'it'));
+    const nomi=[...new Set(shiftsSettimana.filter(s=>s.date===iso).flatMap(s=>{
+      const n=agMap[s.agent_id]?.name;
+      if(!n)return[];
+      // Interinali: i nomi scritti in PLAN, non la sigla dell'agenzia.
+      if(eAgenzia(n)){const ops=operatoriTurno(s);if(ops.length)return ops.map(op=>`${siglaAgenzia(n)} - ${op}`);}
+      return[n];
+    }))].sort((a,b)=>a.localeCompare(b,'it'));
     const isToday=iso===oggiStr;
     return(
       <div key={iso} onClick={mancante&&onSelectDate?()=>onSelectDate(iso):undefined}
@@ -2318,7 +2388,9 @@ function ModaleStatsCollaboratori({ reports, onChiudi }) {
     const map = {};
     filtered.forEach(e => {
       if (e.area === 'ASS') return;
-      const key = e.agent_id || `manuale:${e.agent_name}`;
+      // Interinali: lo stesso collaboratore di PLAN per tutti, quindi la
+      // riga si distingue col nome, se no le ore finiscono tutte insieme.
+      const key = e.agent_id ? `${e.agent_id}|${e.agent_name}` : `manuale:${e.agent_name}`;
       if (!map[key]) map[key] = { key, nome: e.agent_name, oreTot: 0, giorni: new Set(), byArea: {} };
       const ore = calcOre(e.inizio, e.fine, e.pausa);
       map[key].oreTot += ore;
@@ -3421,18 +3493,7 @@ export default function App() {
     try {
       const c = await sb();
       const { data:sData } = await c.from('shifts').select('*').eq('date',date).in('service_id',svcIds);
-      const seen=new Set();
-      const ca=svcCARef.current;
-      // Prima i turni di sempre, poi il controllo accessi: chi e' pianificato
-      // su tutti e due resta in cima, insieme agli altri.
-      const turni=(sData||[]).filter(turnoDelGiorno)
-        .sort((a,b)=>(ca.has(a.service_id)?1:0)-(ca.has(b.service_id)?1:0));
-      const agGiorno=turni.map(s=>{
-        const ag=agMapRef[s.agent_id];
-        if(!ag||seen.has(ag.id))return null;
-        seen.add(ag.id);
-        return{id:ag.id,nome:ag.name,shift_inizio:s.start_time?s.start_time.slice(0,5):null,shift_fine:s.end_time?s.end_time.slice(0,5):null,extra:false,ca:ca.has(s.service_id)};
-      }).filter(Boolean).sort((a,b)=>(a.ca?1:0)-(b.ca?1:0)||a.nome.localeCompare(b.nome,'it'));
+      const agGiorno=righeDelGiorno(sData, agMapRef, svcCARef.current);
 
       setAgentiOggi(agGiorno);
       setDataTarget(date);
@@ -3464,10 +3525,14 @@ export default function App() {
         // Raggruppa le entries per agent_id per rilevare i turni SPLIT (piu' righe stesso agente).
         const entriesByAgent = {};
         const extraManuali = [];
+        // Gli interinali hanno tutti lo stesso collaboratore di PLAN: a
+        // distinguerli e' il nome, se no due operatori diventerebbero un
+        // turno spezzato di una persona sola.
         (entries||[]).forEach(e=>{
           if (e.agent_id) {
-            if (!entriesByAgent[e.agent_id]) entriesByAgent[e.agent_id] = [];
-            entriesByAgent[e.agent_id].push(e);
+            const k = chiaveRigaEntry(e, agMapRef);
+            if (!entriesByAgent[k]) entriesByAgent[k] = [];
+            entriesByAgent[k].push(e);
           } else {
             extraManuali.push(e);
           }
@@ -3493,8 +3558,13 @@ export default function App() {
             };
           }
           if(!idsInLista.has(aid)){
-            const ag = agMapRef?.[aid];
-            nuoviAgenti.push({id:aid, nome:ag?.name||sorted[0].agent_name, extra:true, shift_inizio:null, shift_fine:null});
+            // Riga di un interinale che in PLAN non c'e' piu' (nome cambiato
+            // dopo l'invio): torna col nome che aveva, non come "aggiunto".
+            const op = typeof aid==='string' && aid.startsWith('op:');
+            const ag = op ? null : agMapRef?.[aid];
+            nuoviAgenti.push(op
+              ? {id:aid, nome:sorted[0].agent_name, agenteId:sorted[0].agent_id, agenzia:true, extra:false, shift_inizio:null, shift_fine:null}
+              : {id:aid, nome:ag?.name||sorted[0].agent_name, extra:true, shift_inizio:null, shift_fine:null});
             idsInLista.add(aid);
           }
         });
