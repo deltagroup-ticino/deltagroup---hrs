@@ -70,6 +70,15 @@ const isoDate = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0'
 // pianificazione resta attivo in tempo reale.
 const turnoDelGiorno = s => !s || !s.created_at || String(s.created_at).slice(0,10) <= s.date;
 
+// ── Giornate riaperte a mano (Paolo, 28.12.2026) ─────────────────────────
+// Di regola un rapporto gia' inviato si corregge entro 7 giorni. Queste
+// giornate sono fuori termine, ma l'ufficio ha chiesto che JAS le possa
+// rifare: finche' stanno in questo elenco, nell'archivio compare il
+// bottone "Modifica" anche per loro. Tolte da qui, torna la regola dei
+// 7 giorni per tutti.
+const GIORNATE_RIAPERTE = ['2026-12-16', '2026-12-17'];
+export const giornataRiaperta = (dataIso) => GIORNATE_RIAPERTE.includes(String(dataIso || ''));
+
 // ── Personale interinale (Paolo 07.12.2026) ──────────────────────────────
 // In PLAN l'agenzia e' un collaboratore solo (oggi la TPS): i nomi delle
 // persone che manda si scrivono sul turno, nel campo "Operatori". Qui ogni
@@ -2110,11 +2119,12 @@ function ModaleDettaglioArchivio({ report, onChiudi, onModifica }) {
   const agentiRpt = Object.values(_agByKey);
   const ossRpt={};sezioni.forEach(s=>{ossRpt[s.area]=s.osservazione;});
 
-  // Verifica se modificabile (entro 7 giorni)
+  // Verifica se modificabile (entro 7 giorni, o se la giornata e' stata riaperta)
   const oggi=new Date();oggi.setHours(0,0,0,0);
   const dataRpt=new Date(report.date+'T12:00:00');
   const giorniDiff=Math.round((oggi-dataRpt)/86400000);
-  const modificabile = onModifica && giorniDiff>=0 && giorniDiff<=7;
+  const riaperta = giornataRiaperta(report.date);
+  const modificabile = !!onModifica && (riaperta || (giorniDiff>=0 && giorniDiff<=7));
 
   return(
     <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.65)',zIndex:50,display:'flex',flexDirection:'column',justifyContent:'flex-end'}}>
@@ -2145,6 +2155,11 @@ function ModaleDettaglioArchivio({ report, onChiudi, onModifica }) {
           </div>
           <button onClick={onChiudi} style={{width:36,height:36,borderRadius:'50%',background:'#f3f4f6',border:'none',fontSize:'1.3rem',cursor:'pointer',fontWeight:700,flexShrink:0,marginLeft:8}}>×</button>
         </div>
+        {riaperta && (
+          <div style={{margin:'0.75rem 1rem 0',padding:'0.6rem 0.8rem',background:'#fff7ed',border:'1px solid #fed7aa',borderRadius:10,fontSize:'0.78rem',color:'#9a3412',fontWeight:600}}>
+            Giornata riaperta dall'ufficio: puoi correggere il rapporto e reinviarlo.
+          </div>
+        )}
         <div style={{padding:'0.75rem 1rem',borderBottom:'1px solid #f3f4f6',display:'flex',gap:8,flexShrink:0}}>
           {modificabile && (
             <button onClick={()=>{onModifica(report.date);onChiudi();}}
