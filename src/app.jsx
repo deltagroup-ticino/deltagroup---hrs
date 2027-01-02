@@ -2986,10 +2986,34 @@ function ModaleStatsCollaboratori({ reports, onChiudi }) {
 // stato smistato, o perche' chi l'ha ritirato quel giorno era su quel
 // cantiere) resta in giallo finche' non viene confermata con un tocco.
 
+// Di quale ditta e' una fattura (Paolo 02.01.2027): dal mese di gennaio 2027 lo
+// scrive l'ufficio caricandola, prima e' tutto DELTA. null = non ancora detto.
+// STESSA REGOLA in PLAN (rifDitta, rifDestDi): cambiarle insieme.
+export const dittaFattura = f => String(f?.mese || '') >= DATA_DUE_AZIENDE.slice(0, 7) ? (f.azienda || null) : 'DEL';
+// Le fatture di un mondo. Senza ditta si vede in tutt'e due: meglio che perderla.
+export const fattureDi = (fatture, az) => (fatture || []).filter(f => !az || !dittaFattura(f) || dittaFattura(f) === az);
+// Nessuno rifattura a se stesso: «Beloedil SA» solo nelle fatture DELTA,
+// «DELTAgroup» solo in quelle Beloedil.
+export const destinazioniDi = (dest, ditta) => (dest || []).filter(d => d.attiva && d.codice !== (ditta === 'BEL' ? 'BELOEDIL' : 'DELTAGROUP'))
+  .map(d => d.speciale === 'esclusa' ? { ...d, nome:`Non si rifattura (${azienda(ditta || 'DEL').nome})` } : d);
+// Righe delle benne che sistema PLAN da solo: il noleggio mensile del cassone
+// resta a carico nostro, l'adeguamento 6% si divide sui trasporti. JAS non le
+// smista e non contano. STESSA REGOLA in PLAN (rifRigaAutomatica).
+export const rigaAutomatica = (r, f) => f?.tipo === 'benne'
+  && /^(noleggio cassone$|ttpcp|adeguamento costi di trasporto)/.test(String(r?.descrizione || '').toLowerCase().replace(/\s+/g, ' ').trim());
+// Le fatture finite, mese per mese, dal piu' recente.
+export const archivioFatture = fatture => {
+  const m = new Map();
+  (fatture || []).forEach(f => { const k = String(f.mese || f.data || '').slice(0, 7); if (!m.has(k)) m.set(k, []); m.get(k).push(f); });
+  return [...m].sort((a, b) => b[0].localeCompare(a[0])).map(([k, items]) => ({ k, nome: /^\d{4}-\d{2}$/.test(k) ? `${MONTH_NAMES[+k.slice(5) - 1]} ${k.slice(0, 4)}` : 'Senza mese', items }));
+};
+
 const RIF_COLORI = {
   AS:        { bg:'#2563eb', light:'#eff6ff', border:'#bfdbfe' },
   PS:        { bg:'#16a34a', light:'#f0fdf4', border:'#bbf7d0' },
   T2:        { bg:'#db2777', light:'#fdf2f8', border:'#fbcfe8' },
+  T3:        { bg:'#4f46e5', light:'#eef2ff', border:'#c7d2fe' },
+  DELTAGROUP:{ bg:'#c41230', light:'#fef2f2', border:'#fecaca' },
   ADRIAN:    { bg:'#7c3aed', light:'#f5f3ff', border:'#ddd6fe' },
   SERFONTANA:{ bg:'#0891b2', light:'#ecfeff', border:'#a5f3fc' },
   BELOEDIL:  { bg:'#d97706', light:'#fffbeb', border:'#fde68a' },
@@ -2998,9 +3022,11 @@ const RIF_COLORI = {
 const rifCol = cod => RIF_COLORI[cod] || { bg:'#6b7280', light:'#f3f4f6', border:'#e5e7eb' };
 const rifGiorno = d => { if(!d) return ''; const x=new Date(d+'T12:00:00'); return `${String(x.getDate()).padStart(2,'0')}.${String(x.getMonth()+1).padStart(2,'0')}`; };
 
-function VistaRifatturazioni() {
+function VistaRifatturazioni({ az = null }) {
   const [dest, setDest] = useState([]);
-  const [fatture, setFatture] = useState([]);
+  const [tutteFatture, setFatture] = useState([]);
+  const fatture = fattureDi(tutteFatture, az);
+  const [meseAperto, setMeseAperto] = useState(null);
   const [prog, setProg] = useState({});
   const [sel, setSel] = useState(null);
   const [righe, setRighe] = useState([]);
@@ -3009,10 +3035,12 @@ function VistaRifatturazioni() {
   const [sheet, setSheet] = useState(null);   // {righe:[...], titolo}
   const [salvando, setSalvando] = useState(false);
   const selRef = useRef(null);
+  // Si cambia ditta mentre una fattura e' aperta: si torna all'elenco.
+  useEffect(() => { setSel(null); setSheet(null); setMeseAperto(null); }, [az]);
 
-  const destAttive = dest.filter(d => d.attiva);
+  const destAttive = destinazioniDi(dest, sel ? dittaFattura(sel) : az);
   const destMap = Object.fromEntries(dest.map(d => [d.codice, d]));
-  const nomeDest = cod => (destMap[cod] && destMap[cod].nome) || cod;
+  const nomeDest = cod => (destAttive.find(d => d.codice === cod) || destMap[cod] || {}).nome || cod;
   // Sul bottone della riga ci sta poco: "Stadio Lugano — PS" diventa "PS".
   const nomeBreve = cod => { const n = nomeDest(cod); const p = String(n).split('—'); return (p.length > 1 ? p[p.length - 1] : n).trim(); };
   const nArticoli = n => `${n} articol${n === 1 ? 'o' : 'i'}`;
@@ -3026,9 +3054,9 @@ function VistaRifatturazioni() {
       setFatture(f || []);
       const ids = (f || []).map(x => x.id);
       if (ids.length) {
-        const { data: rr } = await c.from('hrs_fattura_righe').select('fattura_id,destinazione,assegnata_da').in('fattura_id', ids);
-        const p = {};
-        (rr || []).forEach(r => { const v = p[r.fattura_id] || (p[r.fattura_id] = { tot:0, fatte:0 }); v.tot++; if (r.destinazione && r.assegnata_da) v.fatte++; });
+        const { data: rr } = await c.from('hrs_fattura_righe').select('fattura_id,destinazione,assegnata_da,descrizione').in('fattura_id', ids);
+        const p = {}, perId = Object.fromEntries((f || []).map(x => [x.id, x]));
+        (rr || []).forEach(r => { if (rigaAutomatica(r, perId[r.fattura_id])) return; const v = p[r.fattura_id] || (p[r.fattura_id] = { tot:0, fatte:0 }); v.tot++; if (r.destinazione && r.assegnata_da) v.fatte++; });
         setProg(p);
       } else setProg({});
     } catch (e) { console.warn('Rifatturazioni:', e); }
@@ -3105,6 +3133,7 @@ function VistaRifatturazioni() {
               <div style={{ fontSize:'0.75rem', color:'#6b7280', marginTop:2 }}>
                 {f.numero}{f.data ? ' · ' + rifGiorno(f.data) : ''}
               </div>
+              {!dittaFattura(f) && <div style={{ fontSize:'0.7rem', color:'#dc2626', fontWeight:700, marginTop:2 }}>Ditta da indicare: avvisare l'ufficio</div>}
             </div>
             <div style={{ textAlign:'right' }}>
               <div style={{ fontWeight:900, fontSize:'1.1rem', color: completa ? '#16a34a' : ORANGE_DARK }}>{p.fatte}/{p.tot}</div>
@@ -3124,7 +3153,7 @@ function VistaRifatturazioni() {
         {!loading && fatture.length === 0 && (
           <div style={{ textAlign:'center', padding:'3rem 1rem', color:'#9ca3af' }}>
             <Icon name="empty" size={40} style={{ color:'#d1d5db' }}/>
-            <div style={{ fontSize:'0.9rem', marginTop:10 }}>Nessuna fattura da smistare.</div>
+            <div style={{ fontSize:'0.9rem', marginTop:10 }}>Nessuna fattura{az ? ` per ${azienda(az).nome}` : ' da smistare'}.</div>
             <div style={{ fontSize:'0.78rem', marginTop:4, color:'#d1d5db' }}>Quando l'ufficio ne carica una, compare qui.</div>
           </div>
         )}
@@ -3132,9 +3161,24 @@ function VistaRifatturazioni() {
           <div style={{ fontSize:'0.72rem', fontWeight:800, color:ORANGE_DARK, textTransform:'uppercase', letterSpacing:'0.06em', marginBottom:8 }}>Da smistare</div>
           {daFare.map(f => cardFattura(f, false))}
         </>)}
+        {!loading && fatture.length > 0 && daFare.length === 0 && (
+          <div style={{ display:'flex', alignItems:'center', gap:8, background:'#f0fdf4', border:'1px solid #bbf7d0', color:'#16a34a', borderRadius:14, padding:'0.8rem 1rem', fontWeight:700, fontSize:'0.85rem' }}>
+            <Icon name="check" size={16}/>Niente da smistare{az ? ` in ${azienda(az).nome}` : ''}
+          </div>
+        )}
         {!loading && fatte.length > 0 && (<>
-          <div style={{ fontSize:'0.72rem', fontWeight:800, color:'#16a34a', textTransform:'uppercase', letterSpacing:'0.06em', margin:'18px 0 8px' }}>Fatte</div>
-          {fatte.map(f => cardFattura(f, true))}
+          <div style={{ fontSize:'0.72rem', fontWeight:800, color:'#6b7280', textTransform:'uppercase', letterSpacing:'0.06em', margin:'18px 0 8px' }}>Archivio</div>
+          {archivioFatture(fatte).map(m => (
+            <div key={m.k} style={{ marginBottom:8 }}>
+              <button onClick={() => setMeseAperto(x => x === m.k ? null : m.k)} aria-expanded={meseAperto === m.k}
+                style={{ width:'100%', display:'flex', alignItems:'center', gap:8, background:'#fff', border:'1px solid #e5e7eb', borderRadius:14, padding:'0.85rem 1rem', cursor:'pointer', marginBottom: meseAperto === m.k ? 8 : 0 }}>
+                <span style={{ flex:1, textAlign:'left', fontWeight:800, fontSize:'0.92rem', color:'#111827' }}>{m.nome}</span>
+                <span style={{ fontSize:'0.75rem', color:'#6b7280', fontWeight:600 }}>{m.items.length} fattur{m.items.length === 1 ? 'a' : 'e'}</span>
+                <Icon name="chevronRight" size={16} style={{ color:'#9ca3af', transform: meseAperto === m.k ? 'rotate(90deg)' : 'none', transition:'transform 0.15s' }}/>
+              </button>
+              {meseAperto === m.k && m.items.map(f => cardFattura(f, true))}
+            </div>
+          ))}
         </>)}
       </div>
     );
@@ -3151,7 +3195,8 @@ function VistaRifatturazioni() {
     if (!g) { g = { chiave, bolla:r.bolla, data:r.data_fornitura, chi:r.ritirata_da, items:[] }; gruppi.push(g); }
     g.items.push(r);
   });
-  const mancanti = righe.filter(r => !(r.destinazione && r.assegnata_da));
+  const auto = r => rigaAutomatica(r, sel);
+  const mancanti = righe.filter(r => !auto(r) && !(r.destinazione && r.assegnata_da));
 
   return (
     <div style={{ flex:1, display:'flex', flexDirection:'column', overflow:'hidden' }}>
@@ -3180,7 +3225,8 @@ function VistaRifatturazioni() {
       <div style={{ flex:1, overflowY:'auto', padding:'0.85rem' }}>
         {loadingRighe && <div style={{ textAlign:'center', color:'#9ca3af', padding:'2rem', fontSize:'0.85rem' }}>Caricamento…</div>}
         {gruppi.map(g => {
-          const daFareGruppo = g.items.filter(r => !(r.destinazione && r.assegnata_da));
+          const sue = g.items.filter(r => !auto(r));
+          const daFareGruppo = sue.filter(r => !(r.destinazione && r.assegnata_da));
           return (
             <div key={g.chiave} style={{ marginBottom:18 }}>
               <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:8, flexWrap:'wrap' }}>
@@ -3192,12 +3238,18 @@ function VistaRifatturazioni() {
                     {g.data ? rifGiorno(g.data) : '—'}{g.bolla && g.chi ? ' · bolla ' + g.bolla : ''} · {nArticoli(g.items.length)}
                   </div>
                 </div>
-                <button onClick={() => setSheet({ righe:daFareGruppo.length ? daFareGruppo : g.items, titolo: daFareGruppo.length && daFareGruppo.length < g.items.length ? nArticoli(daFareGruppo.length) + ' rimasti' : 'Tutti i ' + nArticoli(g.items.length) })}
+                {sue.length > 0 && <button onClick={() => setSheet({ righe:daFareGruppo.length ? daFareGruppo : sue, titolo: daFareGruppo.length && daFareGruppo.length < sue.length ? nArticoli(daFareGruppo.length) + ' rimasti' : 'Tutti i ' + nArticoli(sue.length) })}
                   style={{ background:'#fff7ed', border:`2px solid ${ORANGE}`, color:ORANGE_DARK, borderRadius:12, padding:'0.5rem 0.8rem', cursor:'pointer', fontWeight:800, fontSize:'0.75rem' }}>
                   Tutti a…
-                </button>
+                </button>}
               </div>
               {g.items.map(r => {
+                if (auto(r)) return (
+                  <div key={r.id} style={{ background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:14, padding:'0.7rem 0.85rem', marginBottom:8 }}>
+                    <div style={{ fontWeight:700, fontSize:'0.88rem', color:'#6b7280', lineHeight:1.3 }}>{r.descrizione}</div>
+                    <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:3 }}>Ci pensa l'ufficio: non va smistata</div>
+                  </div>
+                );
                 const col = rifCol(r.destinazione);
                 const proposta = r.destinazione && !r.assegnata_da;
                 return (
@@ -4626,7 +4678,7 @@ export default function App() {
               )}
               {tab==='settimana' && <VistaSettimana ambiente={dueAziende(DATA_OGGI)?ambiente:null} mondoServizi={svcAzRef.current} shiftsSettimana={shiftsSettimana} agentiDB={agentiDB} reports={reports} ignoredDates={ignoredDates} onSelectDate={handleSelectDate}/>}
               {tab==='archivio' && <VistaArchivio reports={reports} onSelectDate={handleSelectDate}/>}
-              {tab==='fatture' && <VistaRifatturazioni/>}
+              {tab==='fatture' && <VistaRifatturazioni az={dueAziende(DATA_OGGI) ? mondo(ambiente||'BEL_ST').az : null}/>}
             </>
           )}
         </div>
