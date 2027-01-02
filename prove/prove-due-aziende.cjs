@@ -306,6 +306,23 @@ const BEL = AZIENDE[0], DEL = AZIENDE[1];
   uguale('gia\' a posto: nessun cambiamento', zoneDellaDitta(ag, n), n);
 }
 
+prova('Fatture: ogni ditta le sue, e archivio per mese');
+{
+  const { dittaFattura, fattureDi, destinazioniDi, archivioFatture } = require(pacco);
+  const f = [{ id:1, mese:'2026-11' }, { id:2, mese:'2026-12', data:'2027-01-05' }, { id:3, mese:'2027-01', azienda:'BEL' }, { id:4, mese:'2027-01', azienda:'DEL' }, { id:5, mese:'2027-01' }];
+  uguale('BELOEDIL', fattureDi(f, 'BEL').map(x => x.id).join(), '3,5');
+  uguale('DELTAgroup', fattureDi(f, 'DEL').map(x => x.id).join(), '1,2,4,5');
+  uguale('dicembre caricata a gennaio: DELTA', dittaFattura(f[1]), 'DEL');
+  const d = ['PS','BELOEDIL','DELTAGROUP'].map(codice => ({ codice, attiva:true }));
+  uguale('destinazioni in DELTA', destinazioniDi(d, 'DEL').map(x => x.codice).join(), 'PS,BELOEDIL');
+  uguale('destinazioni in BELOEDIL', destinazioniDi(d, 'BEL').map(x => x.codice).join(), 'PS,DELTAGROUP');
+  const { rigaAutomatica } = require(pacco), b = { tipo:'benne' };
+  uguale('benne: cassone mensile e adeguamento li fa PLAN', ['Noleggio cassone','Adeguamento costi di trasporto 6%'].every(x => rigaAutomatica({ descrizione:x }, b)), true);
+  uguale('il resto lo smista JAS', ['Noleggio cassone con vostro materiale','Viaggio cassone we-la-ki mc 20','Noleggio pantografo'].some(x => rigaAutomatica({ descrizione:x }, b)), false);
+  uguale('nei materiali nessuna riga automatica', rigaAutomatica({ descrizione:'Noleggio cassone' }, { tipo:'materiali' }), false);
+  uguale('archivio', archivioFatture(f).map(m => `${m.nome} ${m.items.length}`).join(), 'Gennaio 2027 3,Dicembre 2026 1,Novembre 2026 1');
+}
+
 prova('Settimana: ogni mondo vede solo i suoi, anche nei giorni a venire');
 {
   const { VistaSettimana, AdminSettimanaView, turniDelMondo } = require(pacco);
