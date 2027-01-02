@@ -14,6 +14,12 @@ const HRS_PREFIX = "HRS - Stadio";
 const ORANGE = "#f97316";
 const ORANGE_DARK = "#ea580c";
 const APP_VERSION = "v1.5";
+
+// Ambiente di build: 'prova' = versione di prova servita dal Captiva
+// (ramo claude/due-aziende, script ~/nasa-ops/hrs-prova.sh con
+// VITE_HRS_ENV=prova). Nell'app ufficiale resta vuoto.
+const HRS_ENV = (import.meta.env && import.meta.env.VITE_HRS_ENV) || '';
+const IS_PROVA = HRS_ENV === 'prova';
 // Quanti giorni indietro cercare i rapporti mancanti (turni pianificati senza rapporto).
 const GIORNI_INDIETRO = 30;
 // Allegati massimi per sezione del rapporto (foto del lavoro svolto o PDF).
@@ -68,7 +74,10 @@ const isoDate = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0'
 // non devono riaprire in HRS una giornata chiusa e gia' rapportata.
 // I turni di oggi e dei giorni futuri passano sempre: il collegamento con la
 // pianificazione resta attivo in tempo reale.
-const turnoDelGiorno = s => !s || !s.created_at || String(s.created_at).slice(0,10) <= s.date;
+// Nelle giornate riaperte (sotto) passano anche i turni che l'ufficio scrive
+// dopo — i nomi TPS rimessi a posto — ma mai quelli nati dal rapporto stesso.
+export const turnoDelGiorno = s => !s || !s.created_at || String(s.created_at).slice(0,10) <= s.date
+  || (giornataRiaperta(s.date) && !s.from_hrs_extra);
 
 // ── Giornate riaperte a mano (Paolo, 28.12.2026) ─────────────────────────
 // Di regola un rapporto gia' inviato si corregge entro 7 giorni. Queste
@@ -76,8 +85,13 @@ const turnoDelGiorno = s => !s || !s.created_at || String(s.created_at).slice(0,
 // rifare: finche' stanno in questo elenco, nell'archivio compare il
 // bottone "Modifica" anche per loro. Tolte da qui, torna la regola dei
 // 7 giorni per tutti.
-const GIORNATE_RIAPERTE = ['2026-12-16', '2026-12-17'];
-export const giornataRiaperta = (dataIso) => GIORNATE_RIAPERTE.includes(String(dataIso || ''));
+// 01.01.2027: tutto dicembre 2026. L'ufficio rimette a posto i nomi TPS di
+// quei giorni e JAS chiude i rapporti dopo, col metodo di sempre.
+const GIORNATE_RIAPERTE = { dal: '2026-12-01', al: '2026-12-31' };
+export const giornataRiaperta = (dataIso) => {
+  const d = String(dataIso || '');
+  return d >= GIORNATE_RIAPERTE.dal && d <= GIORNATE_RIAPERTE.al;
+};
 
 // ── Personale interinale (Paolo 07.12.2026) ──────────────────────────────
 // In PLAN l'agenzia e' un collaboratore solo (oggi la TPS): i nomi delle
@@ -112,7 +126,7 @@ const telefoniTurno = s => {
 // Fuori dal componente perche' e' solo conti: cosi' si puo' provare.
 // Ordine: prima i nostri, poi gli interinali, in fondo il controllo
 // accessi; dentro ogni gruppo in ordine alfabetico.
-export function righeDelGiorno(turniDb, agMap, ca = new Set()) {
+export function righeDelGiorno(turniDb, agMap, ca = new Set(), azServizi = new Map()) {
   // Chi ha piu' turni nel giorno (es. Controllo Accessi 1 + 2, Paolo
   // 07.12.2026) resta su una riga sola, con una fascia per turno: prima
   // il secondo turno spariva e le sue ore restavano fuori dal rapporto.
@@ -125,8 +139,12 @@ export function righeDelGiorno(turniDb, agMap, ca = new Set()) {
   const rango=r=>r.ca?2:r.agenzia?1:0;
   const aggiungi=(id,s,riga)=>{
     const fascia={inizio:s.start_time?s.start_time.slice(0,5):null,fine:s.end_time?s.end_time.slice(0,5):null};
+    // Il reparto arriva dal servizio del turno. Chi ha turni su servizi di
+    // reparti diversi (stadio + controllo accessi) si vede in tutt'e due.
+    const rep=azServizi.get(s.service_id)||null;
     const r=righe.get(id);
-    if(!r){righe.set(id,{...riga,id,extra:false,ca:ca.has(s.service_id),fasce:[fascia]});return;}
+    if(!r){righe.set(id,{...riga,id,extra:false,ca:ca.has(s.service_id),reparti:rep?[rep]:[],fasce:[fascia]});return;}
+    if(rep&&!r.reparti.includes(rep))r.reparti.push(rep);
     if(!r.telefono&&riga.telefono)r.telefono=riga.telefono;
     // Stesso orario due volte (nome ripetuto sul turno): resta una fascia.
     if(!r.fasce.some(f=>f.inizio===fascia.inizio&&f.fine===fascia.fine))r.fasce.push(fascia);
@@ -325,7 +343,20 @@ const AREE_FISSE = [
   { id:'T3', label:'T3', nome:'Tappa 3',           emoji:'🚩', icon:'flag',      bg:'#4f46e5', light:'#eef2ff', border:'#c7d2fe' },
   { id:'AS', label:'AS', nome:'Arena Sportiva',   emoji:'🏟️', icon:'stadium',    bg:'#2563eb', light:'#eff6ff', border:'#bfdbfe' },
   { id:'PS', label:'PS', nome:'Palazzetto Sport',  emoji:'🏀', icon:'basketball',bg:'#16a34a', light:'#f0fdf4', border:'#bbf7d0' },
+  { id:'SF', label:'SF', nome:'Serfontana',        emoji:'🏬', icon:'flag',      bg:'#0f766e', light:'#f0fdfa', border:'#99f6e4', dal:'2027-01-01' },
+  // Le altre aree di Serfontana (Paolo 01.01.2027). Il codice comincia sempre
+  // per «SF_»: e' cosi' che si riconosce il cantiere.
+  { id:'SF_AC', label:'AC', nome:'Altro Cliente (vedere bollettini)', emoji:'👤', icon:'user', bg:'#0d9488', light:'#f0fdfa', border:'#99f6e4', dal:'2027-01-01' },
+  { id:'SF_CA', label:'CA', nome:'Controllo accessi', emoji:'🎫', icon:'badge',     bg:'#65a30d', light:'#f7fee7', border:'#d9f99d', dal:'2027-01-01' },
+  { id:'SF_SO', label:'Sorv.', nome:'Sorveglianza', emoji:'👁', icon:'badge',     bg:'#4f46e5', light:'#eef2ff', border:'#c7d2fe', dal:'2027-01-01' },
+  { id:'SF_TR', label:'Traffico', nome:'Traffico',    emoji:'🚧', icon:'flag',      bg:'#ea580c', light:'#fff7ed', border:'#fed7aa', dal:'2027-01-01' },
   { id:'CA', label:'CA', nome:'Controllo accessi', emoji:'🎫', icon:'badge',     bg:'#65a30d', light:'#f7fee7', border:'#d9f99d' },
+  // Le stesse zone dello Stadio quando ci lavora DELTA (Paolo 02.01.2027): la
+  // ditta la decide il turno di PLAN, non la zona. Codice «D_» = ore DELTA.
+  { id:'D_T2', label:'T2', nome:'Tappa 2',          emoji:'🏁', icon:'flag',      bg:'#db2777', light:'#fdf2f8', border:'#fbcfe8', dal:'2027-01-01' },
+  { id:'D_T3', label:'T3', nome:'Tappa 3',          emoji:'🚩', icon:'flag',      bg:'#4f46e5', light:'#eef2ff', border:'#c7d2fe', dal:'2027-01-01' },
+  { id:'D_AS', label:'AS', nome:'Arena Sportiva',   emoji:'🏟️', icon:'stadium',   bg:'#2563eb', light:'#eff6ff', border:'#bfdbfe', dal:'2027-01-01' },
+  { id:'D_PS', label:'PS', nome:'Palazzetto Sport', emoji:'🏀', icon:'basketball',bg:'#16a34a', light:'#f0fdf4', border:'#bbf7d0', dal:'2027-01-01' },
   { id:'FB', label:'FB', nome:'Fenceboxes',        emoji:'🚧', icon:'fence',     bg:'#7c3aed', light:'#f5f3ff', border:'#ddd6fe' },
   { id:'LO', label:'LO', nome:'Logistica',         emoji:'📦', icon:'box',       bg:'#0891b2', light:'#ecfeff', border:'#a5f3fc' },
   { id:'AC', label:'Altro Cliente (vedere bollettini)', nome:'Altro Cliente (vedere bollettini)', emoji:'👤', icon:'user', bg:'#0d9488', light:'#f0fdfa', border:'#99f6e4' },
@@ -337,6 +368,185 @@ const AREE_LEGACY = [
 ];
 const AREE_TUTTE = [...AREE_FISSE, ...AREE_LEGACY];
 const LS_BASE = { label:'LS', nome:'Lavori Speciali', emoji:'🔧', icon:'wrench', bg:'#f59e0b', light:'#fffbeb', border:'#fcd34d' };
+
+// ── LE DUE AZIENDE (dal 01.01.2027) ──────────────────────────────────────────
+// Dal 2027 il lavoro in HRS si divide fra BELOEDIL e DELTAgroup. L'azienda la
+// decide il TURNO di PLAN: chi e' pianificato per DELTA resta in DELTA in
+// qualunque zona lavori (Paolo 02.01.2027). Per questo le zone usate da tutt'e
+// due hanno un codice per azienda (T2 = BELOEDIL, D_T2 = DELTA). Fino al 31.12.2026 l'app resta com'e' sempre
+// stata: la divisione non si vede.
+const DATA_DUE_AZIENDE = '2027-01-01';
+// Vale anche nella versione di prova: dicembre si chiude col metodo di prima.
+export const dueAziende = (dataIso) => String(dataIso || '') >= DATA_DUE_AZIENDE;
+export const AZIENDE = [
+  // `tema` e' il colore dell'ambiente: tinge l'intestazione dell'app, cosi'
+  // JAS vede a colpo d'occhio in quale delle due aziende sta lavorando.
+  { id:'BEL', nome:'BELOEDIL',   ragione:'Beloedil SA',                       sotto:'6815 Melide',               tema:'#0284c7', temaScuro:'#075985', bg:'#0284c7', light:'#f0f9ff', border:'#bae6fd', rgb:[2,132,199] },
+  { id:'DEL', nome:'DELTAgroup', ragione:'DELTAgroup Security & Services AG', sotto:'Filiale Ticino', tema:'#c41230', temaScuro:'#8f0d23',   bg:'#c41230', light:'#fef2f2', border:'#fecaca', rgb:[196,18,48] },
+];
+const AZIENDA_DI_AREA = { T2:'BEL', T3:'BEL', AS:'BEL', PS:'BEL', SF:'BEL', GF:'BEL', AC:'BEL', SF_AC:'BEL',
+  CA:'DEL', FB:'DEL', LO:'DEL', D_T2:'DEL', D_T3:'DEL', D_AS:'DEL', D_PS:'DEL', SF_CA:'DEL', SF_SO:'DEL', SF_TR:'DEL' };
+// I Lavori Speciali (LS_*) sono di BELOEDIL. "Assente" (ASS) non e' lavoro:
+// resta fuori dalle due sezioni e dai due rapporti.
+export const aziendaDiArea = (areaId) => {
+  const id = String(areaId || '');
+  if (!id || id === 'ASS') return null;
+  if (id.startsWith('LS_')) return 'BEL';
+  return AZIENDA_DI_AREA[id] || 'DEL';
+};
+const azienda = (id) => AZIENDE.find(a => a.id === id) || AZIENDE[1];
+
+// ── I MONDI (Paolo 01.01.2027) ───────────────────────────────────────────────
+// Dentro ogni azienda ci sono due cantieri: Stadio e Serfontana. Un mondo =
+// azienda + cantiere, e ogni mondo ha la sua gente, le sue aree e il suo
+// rapporto, sulla carta intestata della sua azienda.
+export const MONDI = [
+  { id:'BEL_ST', az:'BEL', cantiere:'Stadio' },
+  { id:'BEL_SF', az:'BEL', cantiere:'Serfontana' },
+  { id:'DEL_ST', az:'DEL', cantiere:'Stadio' },
+  { id:'DEL_SF', az:'DEL', cantiere:'Serfontana' },
+];
+const mondo = (id) => MONDI.find(m => m.id === id) || null;
+const aziendaDiMondo = (id) => azienda(mondo(id)?.az || 'BEL');
+const nomeMondo = (id) => mondo(id) ? `${aziendaDiMondo(id).nome} ${mondo(id).cantiere}` : '';
+// I lavori speciali creati a Serfontana hanno il codice «LS_SF_…».
+const areaSerfontana = (areaId) => /^(SF$|SF_|LS_SF_)/.test(String(areaId || ''));
+export const mondoDiArea = (areaId) => {
+  const az = aziendaDiArea(areaId);
+  return az ? `${az}_${areaSerfontana(areaId) ? 'SF' : 'ST'}` : null;
+};
+// Nome dell'area negli elenchi dove i cantieri stanno insieme.
+const nomeAreaEsteso = (area) => String(area.id).startsWith('D_') ? `${area.nome} · DELTA` : areaSerfontana(area.id) && area.id !== 'SF' ? `${area.nome} · Serfontana` : area.nome;
+// Le aree che si possono scegliere quel giorno (Serfontana c'e' dal 2027).
+export const areeDelGiorno = (dataIso) => AREE_FISSE.filter(a => !a.dal || dueAziende(dataIso));
+
+// ── SERVIZI DI PLAN (Paolo 31.12.2026) ───────────────────────────────────────
+// La societa' la dice il NOME del servizio: «Lavori Accessori» = BELOEDIL,
+// tutto il resto (controllo accessi, logistica…) = DELTAgroup. Stadio e
+// Serfontana hanno servizi di tutt'e due: dal cantiere non si capisce.
+// STESSA REGOLA in PLAN (_tipoServizioHrs, _tipoAreaHrs): cambiarle insieme.
+export const tipoServizio = (nome) => {
+  const n = String(nome || '').toLowerCase();
+  if (!/\bhrs\b/.test(n)) return null;
+  if (/lavori\s+accessori|beloedil/.test(n)) return /serfontana/.test(n) ? 'SF' : /glassfloor/.test(n) ? 'GF' : 'ST';
+  if (/serfontana/.test(n)) return 'SD';   // traffico, sorveglianza, accessi… a Serfontana: DELTA
+  if (/controllo\s*accessi/.test(n)) return 'CA';
+  if (/logistica/.test(n)) return 'LO';
+  return 'ALTRO';
+};
+export const aziendaDiServizio = (nomeServizio) => {
+  const t = tipoServizio(nomeServizio);
+  return !t ? null : ['ST','GF','SF'].includes(t) ? 'BEL' : 'DEL';
+};
+export const mondoDiServizio = (nomeServizio) => {
+  const az = aziendaDiServizio(nomeServizio);
+  return az ? `${az}_${['SF','SD'].includes(tipoServizio(nomeServizio)) ? 'SF' : 'ST'}` : null;
+};
+// Su quale servizio di PLAN va il turno di chi JAS mette in un'area. Prima del
+// 2027 tutto tranne il controllo accessi stava sullo Stadio.
+export const servizioDiArea = (area, dataIso, servizi) => {
+  const a = String(area || '');
+  const v = ['CA','SF','GF'].includes(a) ? a
+    : a.startsWith('D_') ? 'CA'
+    : a === 'SF_AC' || a.startsWith('LS_SF_') ? 'SF'
+    : a.startsWith('SF_') ? 'SD'
+    : String(dataIso) >= DATA_DUE_AZIENDE && ['LO','FB'].includes(a) ? 'LO' : 'ST';
+  const parola = { SF_CA:/access/i, SF_SO:/sorveg/i, SF_TR:/traffic/i }[a];
+  const peso = x => parola && parola.test(x.name) ? 0 : 1;
+  return [...(servizi || [])].filter(x => tipoServizio(x.name) === v).sort((x,y) => peso(x)-peso(y) || x.name.localeCompare(y.name))[0] || null;
+};
+// Le ore vanno alla societa' del cantiere, non della persona: chi lavora per
+// tutt'e due (JAS: logistica DELTA e cantiere BELOEDIL) sta in tutt'e due i
+// reparti, e in ciascun rapporto ci sono solo le ore di quel reparto. Finche'
+// non e' assegnato, o se e' assente, vale il servizio su cui PLAN l'ha messo.
+export const inReparto = (reparti, segmenti, ambiente) => {
+  const rep = reparti || [], seg = segmenti || [];
+  const az = seg.map(s => mondoDiArea(s.area)).filter(Boolean);
+  if (az.includes(ambiente)) return true;
+  if (az.length) return rep.length > 1 && rep.includes(ambiente) && !seg.some(s => s.area === 'ASS');
+  return !rep.length || rep.includes(ambiente);
+};
+export const daAssegnareIn = (segmenti, ambiente) => {
+  const seg = (segmenti || []).filter(s => s.area);
+  if (!seg.length) return true;
+  return !!ambiente && !seg.some(s => s.area === 'ASS' || mondoDiArea(s.area) === ambiente);
+};
+// La ditta la decide il turno di PLAN (Paolo 02.01.2027): una zona dello Stadio
+// segnata con l'altra ditta (bozza vecchia, rapporto gia' salvato) torna su
+// quella della persona. Chi e' pianificato per tutt'e due resta com'e'.
+export const zonaDellaDitta = (area, reparti) => {
+  const az = [...new Set((reparti || []).map(m => mondo(m)?.az).filter(Boolean))];
+  if (az.length !== 1) return area;
+  if (az[0] === 'DEL' && ['T2','T3','AS','PS'].includes(area)) return `D_${area}`;
+  if (az[0] === 'BEL' && /^D_(T2|T3|AS|PS)$/.test(String(area || ''))) return area.slice(2);
+  return area;
+};
+export const zoneDellaDitta = (agenti, dati) => {
+  let nuovi = null;
+  (agenti || []).forEach(a => {
+    const d = (dati || {})[a.id]; if (!d) return;
+    const area = zonaDellaDitta(d.area, a.reparti);
+    const segmenti = Array.isArray(d.segmenti) ? d.segmenti.map(x => { const z = zonaDellaDitta(x.area, a.reparti); return z === x.area ? x : { ...x, area:z }; }) : d.segmenti;
+    if (area !== d.area || (segmenti || []).some((x, i) => x !== d.segmenti[i])) (nuovi ||= { ...dati })[a.id] = { ...d, area, segmenti };
+  });
+  return nuovi || dati;
+};
+// Le aree di un'azienda, nell'ordine in cui sono scritte. `conAssenti` serve
+// al rapporto: gli assenti vanno in tutt'e due i PDF (non fanno ore, ma il
+// cliente deve vederli), mentre nell'elenco della giornata stanno in fondo,
+// fuori dalle due sezioni.
+// Quello che si vede in un reparto: la roba sua, piu' quella che il reparto
+// non ce l'ha scritto — le pendenze vecchie (prima del 2027 il reparto non
+// esisteva) e le novita' che riguardano tutt'e due le aziende.
+export function delReparto(lista, ambiente) {
+  if (!ambiente) return lista || [];
+  return (lista || []).filter(p => !p || !p.azienda || p.azienda === ambiente);
+}
+
+export function areeDiMondo(aree, mondoId, conAssenti = false) {
+  return (aree || []).filter(a => (conAssenti && a.id === 'ASS') || mondoDiArea(a.id) === mondoId);
+}
+
+// I lavori speciali scritti in un rapporto gia' salvato: codice e nome come
+// sono nel database, cosi' le loro righe si ritrovano.
+export function lavorazioniSalvate(righe) {
+  const l = new Map();
+  (righe || []).forEach(e => { if (e.area?.startsWith('LS_') && !l.get(e.area)) l.set(e.area, e.lavorazione_nome || ''); });
+  return [...l].map(([area, nome]) => ({ id:area.slice(3), nome:nome || 'Lavori Speciali' }));
+}
+
+// Le persone di un rapporto gia' salvato, ognuna con tutte le sue fasce. Gli
+// interinali hanno in comune il collaboratore di PLAN: li distingue il nome.
+export function personeSalvate(entries, mondiDi = () => []) {
+  const persone = new Map(), dati = {};
+  (entries || []).forEach(e => {
+    const key = e.agent_id ? `${e.agent_id}|${e.agent_name}` : `x_${e.id}`;
+    if (!persone.has(key)) { persone.set(key, { id:key, nome:e.agent_name, reparti:mondiDi(e) }); dati[key] = { segmenti:[], nota:'' }; }
+    dati[key].segmenti.push({ area:e.area, inizio:e.inizio, fine:e.fine, pausa:e.pausa });
+    if (e.nota && !dati[key].nota) dati[key].nota = e.nota;
+  });
+  Object.values(dati).forEach(d => d.segmenti.sort((a,b) => String(a.inizio||'').localeCompare(String(b.inizio||''))));
+  return { agenti:[...persone.values()], dati };
+}
+
+// In quale mondo era pianificato chi risulta assente: la riga dell'assenza non
+// lo dice, lo dice il turno di PLAN di quel giorno. Nessun turno = nessun mondo
+// (e allora si mostra dappertutto, meglio che perderlo).
+export function mondiDaTurni(turni, servizi) {
+  const nomi = new Map((servizi || []).map(x => [x.id, x.name]));
+  return (data, e) => {
+    const suoi = (turni || []).filter(t => t.date === data && t.agent_id === e.agent_id);
+    const col = suoi.filter(t => operatoriTurno(t).some(op => String(e.agent_name || '').endsWith(`- ${op}`)));
+    return [...new Set((col.length ? col : suoi).map(t => mondoDiServizio(nomi.get(t.service_id))).filter(Boolean))];
+  };
+}
+async function leggiMondi(c, dal, al) {
+  const { data: servizi } = await c.from('services').select('id,name').ilike('name', '%HRS%');
+  const ids = (servizi || []).map(x => x.id);
+  if (!ids.length) return () => [];
+  const { data: turni } = await c.from('shifts').select('*').gte('date', dal).lte('date', al).in('service_id', ids);
+  return mondiDaTurni(turni, servizi);
+}
 
 // ── FRASE DEL GIORNO ─────────────────────────────────────────────────────────
 // Stesso pool e stessa logica di rotazione di PLAN, cosi' HRS e PLAN mostrano
@@ -601,38 +811,78 @@ const PDF_GRAY = [107, 114, 128];   // #6b7280
 const PDF_DARK = [17, 24, 39];      // #111827
 const PDF_LIGHT = [249, 250, 251];  // #f9fafb
 
-// Header PDF (logo testuale + titolo)
-function pdfHeader(doc, titolo, sottotitolo) {
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.setTextColor(...PDF_RED);
-  doc.text('DELTAgroup Security & Services AG', 14, 16);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(...PDF_GRAY);
-  doc.text('Filiale Ticino', 14, 21);
-  doc.setDrawColor(...PDF_RED);
-  doc.setLineWidth(0.5);
-  doc.line(14, 24, 196, 24);
+// La carta intestata di Beloedil: pesa, quindi si carica solo quando serve
+// davvero, e una volta sola per sessione. Lo stesso per quella di DELTAgroup.
+const carte = {};
+export async function cartaIntestata(az) {
+  if (!az) return null;
+  if (!carte[az.id]) {
+    try { carte[az.id] = az.id === 'BEL' ? await import('./carta-beloedil.js') : await import('./carta-delta.js'); }
+    catch { return null; }   // se non si carica, il rapporto esce lo stesso
+  }
+  return carte[az.id];
+}
+// Spazio da lasciare libero in fondo al foglio (mm): i marchi DELTA stanno li'.
+const fondoFoglio = (az) => az?.id === 'DEL' ? 26 : 14;
+// Dove comincia il testo su ogni foglio dopo il primo.
+const margini = (az) => az ? { left:14, right:14, top:20, bottom:fondoFoglio(az) } : { left:14, right:14 };
+
+// Header PDF. Ritorna la quota (mm) dove puo' cominciare il contenuto.
+// `az` = una delle due aziende (dal 01.01.2027). Senza, resta l'intestazione
+// DELTAgroup di sempre, cosi' i rapporti vecchi non cambiano.
+// `carta` = la carta intestata vera della ditta, se ce l'ha.
+export function pdfHeader(doc, titolo, sottotitolo, az = null, carta = null) {
+  const rgb = az ? az.rgb : PDF_RED;
+  let y = 32;
+  if (carta?.CARTA_DELTA) {
+    const w = 62;
+    doc.addImage(carta.CARTA_DELTA, 'JPEG', 14, 9, w, w * carta.CARTA_DELTA_RAPPORTO);
+    y = 9 + w * carta.CARTA_DELTA_RAPPORTO + 11;
+  } else if (carta) {
+    // La testata della ditta, larga quanto il testo sotto.
+    const w = 182;
+    doc.addImage(carta.CARTA_BELOEDIL, 'JPEG', 14, 10, w, w * carta.CARTA_BELOEDIL_RAPPORTO);
+    y = 10 + w * carta.CARTA_BELOEDIL_RAPPORTO + 10;
+  } else {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(...rgb);
+    doc.text(az ? az.ragione : 'DELTAgroup Security & Services AG', 14, 16);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(...PDF_GRAY);
+    doc.text(az ? (az.sotto || '') : 'Filiale Ticino', 14, 21);
+    doc.setDrawColor(...rgb);
+    doc.setLineWidth(0.5);
+    doc.line(14, 24, 196, 24);
+  }
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
   doc.setTextColor(...PDF_DARK);
-  doc.text(titolo, 14, 32);
+  doc.text(titolo, 14, y);
   if (sottotitolo) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(10);
     doc.setTextColor(...PDF_GRAY);
-    doc.text(sottotitolo, 14, 38);
+    doc.text(sottotitolo, 14, y + 6);
+    y += 6;
   }
+  return y + 6;
 }
 
 // Footer PDF (versione + data, su ogni pagina)
-function pdfFooter(doc) {
+function pdfFooter(doc, az = null, carta = null) {
   const pageH = doc.internal.pageSize.getHeight();
+  if (carta?.MARCHI_DELTA) {
+    const w = 29;
+    doc.addImage(carta.MARCHI_DELTA, 'JPEG', 196 - w, pageH - 24, w, w * carta.MARCHI_DELTA_RAPPORTO);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...PDF_DARK);
+    doc.text(carta.CONTATTI_DELTA, 14, pageH - 13);
+  }
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(...PDF_GRAY);
-  doc.text(`DELTAgroup HRS ${APP_VERSION} — ${fmtDateShort(todayIso())}`, 14, pageH - 8);
+  doc.text(`${az ? az.nome : 'DELTAgroup'} HRS ${APP_VERSION} — ${fmtDateShort(todayIso())}`, 14, pageH - 8);
 }
 
 // Lato massimo (px) delle foto incorporate nel PDF: tiene il file leggero
@@ -666,7 +916,7 @@ const imgToDataUrl = (src) => new Promise((resolve) => {
 
 // Disegna le foto in griglia a 2 colonne, impaginando su piu' pagine.
 // Ritorna il numero di foto effettivamente inserite.
-async function pdfFoto(doc, foto, yStart) {
+async function pdfFoto(doc, foto, yStart, fondo = 14) {
   const immagini = (await Promise.all(foto.map(f => imgToDataUrl(f.src)))).filter(Boolean);
   if (immagini.length === 0) return 0;
   const pageH = doc.internal.pageSize.getHeight();
@@ -680,7 +930,7 @@ async function pdfFoto(doc, foto, yStart) {
   for (const im of immagini) {
     const scala = Math.min(colW / im.w, maxH / im.h);
     const w = im.w * scala, h = im.h * scala;
-    if (col === 0 && y + h > pageH - 14) { doc.addPage(); y = 20; }
+    if (col === 0 && y + h > pageH - fondo) { doc.addPage(); y = 20; }
     doc.addImage(im.dataUrl, 'JPEG', 14 + col * (colW + gap), y, w, h);
     rowH = Math.max(rowH, h);
     col++;
@@ -690,36 +940,43 @@ async function pdfFoto(doc, foto, yStart) {
 }
 
 // Footer su tutte le pagine generate (va chiamato per ultimo).
-function pdfFooterTutte(doc) {
+function pdfFooterTutte(doc, az = null, carta = null) {
   const tot = doc.internal.getNumberOfPages();
-  for (let i = 1; i <= tot; i++) { doc.setPage(i); pdfFooter(doc); }
+  for (let i = 1; i <= tot; i++) { doc.setPage(i); pdfFooter(doc, az, carta); }
 }
 
 // Scrive il totale ore inline (subito dopo le tabelle)
-function pdfTotaleInline(doc, yPos, label, totOre) {
-  doc.setDrawColor(...PDF_RED);
+function pdfTotaleInline(doc, yPos, label, totOre, colore = PDF_RED) {
+  doc.setDrawColor(...colore);
   doc.setLineWidth(0.6);
   doc.line(14, yPos, 196, yPos);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.setTextColor(...PDF_RED);
+  doc.setTextColor(...colore);
   doc.text(`${label}: ${totOre.toFixed(2)}h`, 196, yPos + 6, { align: 'right' });
   return yPos + 10;
 }
 
 // foto: [{ src: File | url, nome }] — immagini allegate alla sezione.
-async function apriPdfRapporto(area, agentiSez, osservazione, dataIso, foto = []) {
+async function apriPdfRapporto(area, agentiSez, osservazione, dataIso, foto = [], mondoId = null) {
   const dateFmt = fmtDateLong(dataIso);
   const sezNome = area.nome;
+  // Dal 01.01.2027 la sezione porta l'intestazione dell'azienda a cui
+  // appartiene la sua area. Prima di quella data: DELTAgroup, come sempre.
+  const mId = dueAziende(dataIso) ? (mondoDiArea(area.id) || mondoId) : null;
+  const az = mId ? aziendaDiMondo(mId) : null;
+  const cantiere = mId ? mondo(mId).cantiere : '';
+  const colore = az ? az.rgb : PDF_RED;
   const fileTitle = `Rapporto di Servizio - ${sezNome} - ${fmtDateShort(dataIso)}`;
-  const fileName  = `rapporto_${sezNome.replace(/\s+/g,'_').toLowerCase()}_${dataIso}.pdf`;
+  const fileName  = `rapporto_${mId ? nomeMondo(mId).replace(/\s+/g,'_').toLowerCase()+'_' : ''}${sezNome.replace(/\s+/g,'_').toLowerCase()}_${dataIso}.pdf`;
   const fileText  = `Rapporto di Servizio HRS - ${sezNome} - ${dateFmt}`;
 
   showPdfLoading();
   try {
     const { jsPDF } = await loadJsPdf();
     const doc = new jsPDF({ unit:'mm', format:'a4', orientation:'portrait' });
-    pdfHeader(doc, 'Rapporto di Servizio', `${sezNome}  ·  ${dateFmt}`);
+    const carta = await cartaIntestata(az);
+    const yTop = pdfHeader(doc, 'Rapporto di Servizio', `${cantiere && cantiere !== sezNome ? `HRS ${cantiere}  ·  ` : ''}${sezNome}  ·  ${dateFmt}`, az, carta);
 
     const totOre = agentiSez.filter(a=>a.area!=='ASS').reduce((t,a)=>t+calcOre(a.inizio,a.fine,a.pausa),0);
     const agentiSezOrd = [...agentiSez].sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','it'));
@@ -730,18 +987,20 @@ async function apriPdfRapporto(area, agentiSez, osservazione, dataIso, foto = []
     });
 
     doc.autoTable({
-      startY: 44,
+      startY: yTop,
       head: [['Collaboratore','Inizio','Fine','Pausa','Ore eff.']],
       body: rows,
       theme: 'grid',
-      headStyles: { fillColor: PDF_LIGHT, textColor: PDF_DARK, fontStyle:'bold', fontSize:9, halign:'center', lineColor:PDF_RED, lineWidth:{bottom:0.5} },
+      headStyles: { fillColor: PDF_LIGHT, textColor: PDF_DARK, fontStyle:'bold', fontSize:9, halign:'center', lineColor:colore, lineWidth:{bottom:0.5} },
       bodyStyles: { fontSize:10, lineColor:[229,231,235] },
       columnStyles: { 0:{halign:'left',fontStyle:'bold'}, 1:{halign:'center'}, 2:{halign:'center'}, 3:{halign:'center'}, 4:{halign:'center',fontStyle:'bold'} },
-      margin: { left:14, right:14 }
+      margin: margini(az)
     });
 
+    let yFine = doc.lastAutoTable.finalY;
     if (osservazione) {
-      const y = doc.lastAutoTable.finalY + 6;
+      if (yFine + 32 > 297 - fondoFoglio(az)) { doc.addPage(); yFine = 14; }
+      const y = yFine + 6;
       doc.setFillColor(...PDF_LIGHT);
       doc.setDrawColor(229,231,235);
       doc.roundedRect(14, y, 182, 20, 1, 1, 'FD');
@@ -752,10 +1011,11 @@ async function apriPdfRapporto(area, agentiSez, osservazione, dataIso, foto = []
       doc.text(lines.slice(0,3), 18, y + 12);
     }
 
-    const yTot = (osservazione ? doc.lastAutoTable.finalY + 30 : doc.lastAutoTable.finalY + 6);
-    const yDopoTot = pdfTotaleInline(doc, yTot, 'TOTALE ORE', totOre);
-    if (foto.length > 0) await pdfFoto(doc, foto, yDopoTot);
-    pdfFooterTutte(doc);
+    let yTot = osservazione ? yFine + 30 : yFine + 6;
+    if (yTot + 10 > 297 - fondoFoglio(az)) { doc.addPage(); yTot = 20; }
+    const yDopoTot = pdfTotaleInline(doc, yTot, 'TOTALE ORE', totOre, colore);
+    if (foto.length > 0) await pdfFoto(doc, foto, yDopoTot, fondoFoglio(az));
+    pdfFooterTutte(doc, az, carta);
     const blob = doc.output('blob');
     await condividiPdf(blob, fileName, fileTitle, fileText);
   } catch(e) {
@@ -766,26 +1026,37 @@ async function apriPdfRapporto(area, agentiSez, osservazione, dataIso, foto = []
   }
 }
 
-async function apriPdfGenerale(agenti, datiAgenti, osservazioni, lavorazioni, dataIso) {
+// Dal 01.01.2027 il rapporto generale si fa per azienda: `aziendaId` dice
+// quale. Senza, e' il rapporto unico di sempre.
+async function apriPdfGenerale(agenti, datiAgenti, osservazioni, lavorazioni, dataIso, mondoId = null) {
   const dateFmt = fmtDateLong(dataIso);
-  const fileTitle = `Rapporto Generale HRS - ${fmtDateShort(dataIso)}`;
-  const fileName  = `rapporto_generale_hrs_${dataIso}.pdf`;
-  const fileText  = `Rapporto Generale HRS Stadio - ${dateFmt}`;
+  const az = mondoId ? aziendaDiMondo(mondoId) : null;
+  const colore = az ? az.rgb : PDF_RED;
+  const cantiere = mondoId ? mondo(mondoId).cantiere : 'Stadio';
+  const marchio = az ? ` ${nomeMondo(mondoId)}` : '';
+  const fileTitle = `Rapporto Generale HRS${marchio} - ${fmtDateShort(dataIso)}`;
+  const fileName  = `rapporto_generale_hrs${az ? '_' + nomeMondo(mondoId).replace(/\s+/g,'_').toLowerCase() : ''}_${dataIso}.pdf`;
+  const fileText  = `Rapporto Generale HRS${az ? marchio : ' Stadio'} - ${dateFmt}`;
 
   showPdfLoading();
   try {
     const { jsPDF } = await loadJsPdf();
     const doc = new jsPDF({ unit:'mm', format:'a4', orientation:'portrait' });
-    pdfHeader(doc, 'Rapporto di Servizio — Riepilogo Generale', `HRS Stadio  ·  ${dateFmt}`);
+    const carta = await cartaIntestata(az);
+    const yTop = pdfHeader(doc, 'Rapporto di Servizio — Riepilogo Generale', `HRS ${cantiere}  ·  ${dateFmt}`, az, carta);
 
-    const aree = [...AREE_TUTTE, ...lavorazioni.map(l=>({...LS_BASE,id:`LS_${l.id}`,nome:l.nome}))];
+    // Le aree del mondo scelto, piu' gli assenti che erano pianificati li':
+    // non fanno ore, ma il cliente deve vederli.
+    const tutteLeAree = [...AREE_TUTTE, ...lavorazioni.map(l=>({...LS_BASE,id:`LS_${l.id}`,nome:l.nome}))];
+    const aree = az ? areeDiMondo(tutteLeAree, mondoId, true) : tutteLeAree;
     let totGlob = 0;
-    let yPos = 44;
+    let yPos = yTop;
 
     aree.forEach(area => {
-      const agSez = agenti.filter(a=>getSegmenti(datiAgenti[a.id]).some(s=>s.area===area.id)).sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','it'));
+      const agSez = agenti.filter(a=>getSegmenti(datiAgenti[a.id]).some(s=>s.area===area.id) && (area.id!=='ASS' || !az || !a.reparti?.length || a.reparti.includes(mondoId))).sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','it'));
       if (agSez.length===0) return;
-      const segPerAgente = agSez.map(a => ({ ag:a, seg: getSegmenti(datiAgenti[a.id]).find(s=>s.area===area.id) || {}, d: datiAgenti[a.id]||{} }));
+      // Una riga per fascia: chi torna due volte nella stessa area ha due righe.
+      const segPerAgente = agSez.flatMap(a => getSegmenti(datiAgenti[a.id]).filter(s=>s.area===area.id).map(seg => ({ ag:a, seg, d: datiAgenti[a.id]||{} })));
       const totSez = area.id==='ASS' ? 0 : segPerAgente.reduce((t,x)=>t+calcOre(x.seg.inizio,x.seg.fine,x.seg.pausa),0);
       totGlob += totSez;
       const rows = segPerAgente.map(({ag,seg,d})=>{
@@ -795,10 +1066,12 @@ async function apriPdfGenerale(agenti, datiAgenti, osservazioni, lavorazioni, da
         return [ag.nome + (hasSplit?' *':''), fmtTime(seg.inizio), fmtTime(seg.fine), `${seg.pausa ?? 0}'`, `${ore.toFixed(2)}h`];
       });
 
+      // Il titolo non resta mai da solo in fondo al foglio.
+      if (az && yPos + 24 > 297 - fondoFoglio(az)) { doc.addPage(); yPos = 20; }
       // Banda titolo sezione
       doc.setFillColor(243,244,246);
       doc.rect(14, yPos, 182, 7, 'F');
-      doc.setDrawColor(...PDF_RED); doc.setLineWidth(1);
+      doc.setDrawColor(...colore); doc.setLineWidth(1);
       doc.line(14, yPos, 14, yPos+7);
       doc.setFont('helvetica','bold'); doc.setFontSize(10); doc.setTextColor(...PDF_DARK);
       doc.text(`${area.nome} — tot. ${totSez.toFixed(2)}h`, 17, yPos + 5);
@@ -808,10 +1081,10 @@ async function apriPdfGenerale(agenti, datiAgenti, osservazioni, lavorazioni, da
         head: [['Collaboratore','Inizio','Fine','Pausa','Ore']],
         body: rows,
         theme: 'grid',
-        headStyles: { fillColor:[255,255,255], textColor:PDF_GRAY, fontStyle:'normal', fontSize:8, halign:'center', lineColor:PDF_RED, lineWidth:{bottom:0.3} },
+        headStyles: { fillColor:[255,255,255], textColor:PDF_GRAY, fontStyle:'normal', fontSize:8, halign:'center', lineColor:colore, lineWidth:{bottom:0.3} },
         bodyStyles: { fontSize:9, lineColor:[229,231,235] },
         columnStyles: { 0:{halign:'left',fontStyle:'bold'}, 1:{halign:'center'}, 2:{halign:'center'}, 3:{halign:'center'}, 4:{halign:'center',fontStyle:'bold'} },
-        margin: { left:14, right:14 }
+        margin: margini(az)
       });
 
       yPos = doc.lastAutoTable.finalY + 2;
@@ -828,9 +1101,9 @@ async function apriPdfGenerale(agenti, datiAgenti, osservazioni, lavorazioni, da
     });
 
     // Se non c'è abbastanza spazio per il totale, aggiungo nuova pagina
-    if (yPos > 270) { doc.addPage(); yPos = 20; }
-    pdfTotaleInline(doc, yPos, 'TOTALE ORE GIORNATA', totGlob);
-    pdfFooter(doc);
+    if (yPos > (az ? 260 : 270)) { doc.addPage(); yPos = 20; }
+    pdfTotaleInline(doc, yPos, `TOTALE ORE GIORNATA${marchio ? ' —' + marchio : ''}`, totGlob, colore);
+    if (az) pdfFooterTutte(doc, az, carta); else pdfFooter(doc);
     const blob = doc.output('blob');
     await condividiPdf(blob, fileName, fileTitle, fileText);
   } catch(e) {
@@ -842,12 +1115,15 @@ async function apriPdfGenerale(agenti, datiAgenti, osservazioni, lavorazioni, da
 }
 
 // PDF di un periodo: per ogni giorno del periodo, le sezioni con dati
-async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA) {
+async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA, mondoId = null) {
+  const az = mondoId ? aziendaDiMondo(mondoId) : null;
+  const colore = az ? az.rgb : PDF_RED;
+  const marchio = az ? ` ${nomeMondo(mondoId)}` : '';
   const periodoLabel = `${fmtDateShort(dataDa)} — ${fmtDateShort(dataA)}`;
   const tipoLabel = tipo === 'sezione' ? (areaFiltro?.nome || 'Sezione') : 'Riepilogo Generale';
-  const fileTitle = `Rapporto Periodo HRS - ${tipoLabel} - ${periodoLabel}`;
-  const fileName  = `rapporto_periodo_${tipo}${areaFiltro?'_'+areaFiltro.nome.toLowerCase().replace(/\s+/g,'_'):''}_${dataDa}_${dataA}.pdf`;
-  const fileText  = `Rapporto HRS — ${tipoLabel} dal ${fmtDateShort(dataDa)} al ${fmtDateShort(dataA)}`;
+  const fileTitle = `Rapporto Periodo HRS${marchio} - ${tipoLabel} - ${periodoLabel}`;
+  const fileName  = `rapporto_periodo${marchio.replace(/\s+/g,'_').toLowerCase()}_${tipo}${areaFiltro?'_'+areaFiltro.nome.toLowerCase().replace(/\s+/g,'_'):''}_${dataDa}_${dataA}.pdf`;
+  const fileText  = `Rapporto HRS${marchio} — ${tipoLabel} dal ${fmtDateShort(dataDa)} al ${fmtDateShort(dataA)}`;
 
   if (reportsInPeriodo.length === 0) {
     alert('Nessun rapporto nel periodo selezionato.');
@@ -866,20 +1142,21 @@ async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA)
     showPdfLoading('Generazione PDF...');
     const { jsPDF } = await loadJsPdf();
     const doc = new jsPDF({ unit:'mm', format:'a4', orientation:'portrait' });
-    pdfHeader(doc, `Rapporto Periodo — ${tipoLabel}`, `HRS Stadio  ·  ${fmtDateLong(dataDa)} — ${fmtDateLong(dataA)}`);
+    const carta = await cartaIntestata(az);
+    const mondiDi = az ? await leggiMondi(c, dataDa, dataA) : null;
+    const yTop = pdfHeader(doc, `Rapporto Periodo — ${tipoLabel}`, `HRS ${az ? mondo(mondoId).cantiere : 'Stadio'}  ·  ${fmtDateLong(dataDa)} — ${fmtDateLong(dataA)}`, az, carta);
 
     const ordinati = [...reportsInPeriodo].sort((a,b)=>a.date.localeCompare(b.date));
     let totGlob = 0;
-    let yPos = 44;
+    let yPos = yTop;
     const pageH = doc.internal.pageSize.getHeight();
 
     for (let i = 0; i < ordinati.length; i++) {
       const r = ordinati[i];
       const entries = entriesByReport[r.id] || [];
       const sections = sectionsByReport[r.id] || [];
-      const lavNomi = [...new Set(entries.filter(e=>e.area?.startsWith('LS_')).map(e=>e.lavorazione_nome).filter(Boolean))];
-      const lavRpt = lavNomi.map((nome,i)=>({id:`a${i}`,nome}));
-      const aree = [...AREE_TUTTE, ...lavRpt.map(l=>({...LS_BASE,id:`LS_a${l.id}`,nome:l.nome}))];
+      const tutte = [...AREE_TUTTE, ...lavorazioniSalvate(entries).map(l=>({...LS_BASE,id:`LS_${l.id}`,nome:l.nome}))];
+      const aree = az ? areeDiMondo(tutte, mondoId, true) : tutte;
       const ossMap = {}; sections.forEach(s=>{ossMap[s.area]=s.osservazione;});
 
       const areeDaMostrare = tipo === 'sezione'
@@ -887,7 +1164,7 @@ async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA)
         : aree;
 
       const sezioniConDati = areeDaMostrare.map(area => {
-        const entriesArea = entries.filter(e => e.area === area.id).sort((a,b)=>(a.agent_name||'').localeCompare(b.agent_name||'','it'));
+        const entriesArea = entries.filter(e => e.area === area.id && (!az || area.id !== 'ASS' || (m => !m.length || m.includes(mondoId))(mondiDi(r.date, e)))).sort((a,b)=>(a.agent_name||'').localeCompare(b.agent_name||'','it'));
         if (entriesArea.length === 0) return null;
         const totSez = area.id === 'ASS' ? 0 : entriesArea.reduce((t,e)=>t+calcOre(e.inizio,e.fine,e.pausa),0);
         return { area, entriesArea, totSez };
@@ -896,10 +1173,10 @@ async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA)
       if (sezioniConDati.length === 0) continue;
 
       const stimaH = 14 + sezioniConDati.reduce((s, {entriesArea}) => s + 14 + entriesArea.length * 6, 0);
-      if (yPos + stimaH > pageH - 25 && yPos > 44) { doc.addPage(); yPos = 20; }
+      if (yPos + stimaH > pageH - (az ? fondoFoglio(az) + 4 : 25) && yPos > 44) { doc.addPage(); yPos = 20; }
 
       // Intestazione giorno
-      doc.setFillColor(...PDF_RED);
+      doc.setFillColor(...colore);
       doc.rect(14, yPos, 182, 7, 'F');
       doc.setFont('helvetica','bold'); doc.setFontSize(11); doc.setTextColor(255,255,255);
       doc.text(fmtDateLong(r.date), 17, yPos + 5);
@@ -918,9 +1195,10 @@ async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA)
           return [e.agent_name, fmtTime(e.inizio), fmtTime(e.fine), `${e.pausa ?? 30}'`, `${calcOre(e.inizio,e.fine,e.pausa).toFixed(2)}h`];
         });
 
+        if (az && yPos + 22 > pageH - fondoFoglio(az)) { doc.addPage(); yPos = 20; }
         doc.setFillColor(243,244,246);
         doc.rect(14, yPos, 182, 6, 'F');
-        doc.setDrawColor(...PDF_RED); doc.setLineWidth(1);
+        doc.setDrawColor(...colore); doc.setLineWidth(1);
         doc.line(14, yPos, 14, yPos + 6);
         doc.setFont('helvetica','bold'); doc.setFontSize(9); doc.setTextColor(...PDF_DARK);
         doc.text(`${area.nome} — tot. ${totSez.toFixed(2)}h`, 17, yPos + 4);
@@ -931,10 +1209,10 @@ async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA)
           head: [['Collaboratore','Inizio','Fine','Pausa','Ore']],
           body: rows,
           theme: 'grid',
-          headStyles: { fillColor:[255,255,255], textColor:PDF_GRAY, fontStyle:'normal', fontSize:8, halign:'center', lineColor:PDF_RED, lineWidth:{bottom:0.3} },
+          headStyles: { fillColor:[255,255,255], textColor:PDF_GRAY, fontStyle:'normal', fontSize:8, halign:'center', lineColor:colore, lineWidth:{bottom:0.3} },
           bodyStyles: { fontSize:8, lineColor:[229,231,235] },
           columnStyles: { 0:{halign:'left',fontStyle:'bold'}, 1:{halign:'center'}, 2:{halign:'center'}, 3:{halign:'center'}, 4:{halign:'center',fontStyle:'bold'} },
-          margin: { left:14, right:14 }
+          margin: margini(az)
         });
         yPos = doc.lastAutoTable.finalY + 1;
 
@@ -948,19 +1226,19 @@ async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA)
         yPos += 2;
       });
 
-      doc.setFont('helvetica','bold'); doc.setFontSize(9); doc.setTextColor(...PDF_RED);
+      doc.setFont('helvetica','bold'); doc.setFontSize(9); doc.setTextColor(...colore);
       doc.text(`Totale giorno: ${totGiorno.toFixed(2)}h`, 193, yPos + 2, { align:'right' });
       yPos += 7;
       totGlob += totGiorno;
     }
 
-    if (yPos > pageH - 25) { doc.addPage(); yPos = 20; }
-    pdfTotaleInline(doc, yPos, `TOTALE PERIODO${tipo==='sezione'?' — '+areaFiltro.nome.toUpperCase():''}`, totGlob);
+    if (yPos > pageH - (az ? fondoFoglio(az) + 10 : 25)) { doc.addPage(); yPos = 20; }
+    pdfTotaleInline(doc, yPos, `TOTALE PERIODO${tipo==='sezione'?' — '+areaFiltro.nome.toUpperCase():''}`, totGlob, colore);
 
     const totPages = doc.internal.getNumberOfPages();
     for (let p = 1; p <= totPages; p++) {
       doc.setPage(p);
-      pdfFooter(doc);
+      pdfFooter(doc, az, carta);
       doc.setFont('helvetica','normal'); doc.setFontSize(8); doc.setTextColor(...PDF_GRAY);
       doc.text(`Pag. ${p}/${totPages}`, 196, pageH - 8, { align:'right' });
     }
@@ -973,6 +1251,39 @@ async function apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA)
   } finally {
     hidePdfLoading();
   }
+}
+
+// ── SCELTA DEL REPARTO (dal 01.01.2027) ──────────────────────────────────────
+// I quattro mondi, a coppie sotto il nome della loro azienda.
+function BottoniMondi({ onScegli }) {
+  return AZIENDE.map(az => (
+    <div key={az.id} style={{ width:'100%', maxWidth:380, marginBottom:'0.9rem' }}>
+      <div style={{ color:az.tema, fontWeight:900, fontSize:'0.95rem', letterSpacing:'0.1em', marginBottom:8 }}>{az.nome}</div>
+      <div style={{ display:'flex', gap:10 }}>
+        {MONDI.filter(m => m.az === az.id).map(m => (
+          <button key={m.id} onClick={()=>onScegli(m.id)}
+            style={{ flex:1, padding:'1.3rem 0.5rem', borderRadius:16, border:'none', cursor:'pointer', background:az.tema, color:'#fff', fontWeight:800, fontSize:'1.05rem', letterSpacing:'0.03em' }}>
+            {m.cantiere}
+          </button>
+        ))}
+      </div>
+    </div>
+  ));
+}
+
+// Dopo il PIN si sceglie in quale mondo si lavora: azzurro BELOEDIL, rosso
+// DELTAgroup, ognuno con Stadio e Serfontana. Si cambia coi bottoni in alto.
+export function ScegliReparto({ onScegli }) {
+  return (
+    <div style={{ height:'100vh', background:'#f9fafb', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', padding:'0 1.5rem' }}>
+      <div style={{ textAlign:'center', marginBottom:'1.8rem' }}>
+        <div style={{ fontSize:'1.8rem', fontWeight:900, color:'#111827', letterSpacing:'0.1em' }}>HRS</div>
+        <div style={{ color:'#6b7280', fontSize:'0.9rem', marginTop:6 }}>Dove lavori adesso?</div>
+      </div>
+      <BottoniMondi onScegli={onScegli}/>
+      <div style={{ color:'#9ca3af', fontSize:'0.75rem', marginTop:'0.4rem', textAlign:'center' }}>Si cambia quando vuoi, dai bottoni in alto.</div>
+    </div>
+  );
 }
 
 // ── LOGIN ─────────────────────────────────────────────────────────────────────
@@ -994,6 +1305,7 @@ function LoginScreen({ onLogin }) {
         <div style={{ fontSize:'2.2rem', fontWeight:900, color:'#fff', letterSpacing:'0.12em' }}>HRS</div>
         <div style={{ color:'#9ca3af', fontSize:'0.85rem', marginTop:4 }}>Rapporto Giornaliero</div>
         <div style={{ color:'#6b7280', fontSize:'0.7rem', marginTop:2 }}>DELTAgroup Security &amp; Services AG</div>
+        {IS_PROVA && <div style={{ display:'inline-block', marginTop:10, fontFamily:'monospace', fontSize:'0.65rem', fontWeight:700, letterSpacing:'0.12em', color:'#111827', background:'#fbbf24', borderRadius:4, padding:'3px 8px' }}>VERSIONE DI PROVA</div>}
       </div>
       <div style={{ display:'flex', gap:'0.75rem', marginBottom:'2rem' }}>
         {[0,1,2,3,4,5].map(i => (
@@ -1063,20 +1375,34 @@ function TelefonoOperatore({ numero }) {
     </div>
   );
 }
-function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavorazioni }) {
+// Un lavoro speciale appartiene al cantiere in cui viene creato.
+const nuovoIdLavoro = (ambiente) => mondo(ambiente)?.cantiere === 'Serfontana' ? `SF_${Date.now()}` : Date.now();
+function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavorazioni, dataOggi, onTogli, ambiente = null }) {
   // Aree presenti nei segmenti correnti (per riconoscere legacy come GF in rapporti storici).
   const areeCorrenti = [dati.area, ...(dati.segmenti||[]).map(s=>s.area)].filter(Boolean);
   const legacyDaMostrare = AREE_LEGACY.filter(a => areeCorrenti.includes(a.id));
   // Griglia principale = aree del cliente HRS Stadio + Lavori Speciali HRS.
   // "Altro Cliente" (AC) e' un cliente diverso: lo mostro separatamente sotto.
-  const areaAltroCliente = AREE_FISSE.find(a => a.id === 'AC');
-  const areeGriglia = [
-    ...AREE_FISSE.filter(a => a.id !== 'AC'),
+  // Dal 2027 la griglia e' quella del mondo in cui si sta; dalla
+  // tendina si va solo nell'altro cantiere della STESSA azienda: la persona non
+  // cambia mai ditta da qui.
+  const aree2027 = dueAziende(dataOggi) && mondo(ambiente);
+  const ogniArea = [
+    ...areeDelGiorno(dataOggi),
     ...legacyDaMostrare,
     ...lavorazioni.map(l => ({...LS_BASE, id:`LS_${l.id}`, label:l.nome.slice(0,6), nome:l.nome}))
   ];
-  const tutteAree = [...areeGriglia, ...(areaAltroCliente ? [areaAltroCliente] : [])];
-  const areeUtili = tutteAree.filter(a => a.id !== 'ASS');
+  const visibili = aree2027 ? areeDiMondo(ogniArea, ambiente, true) : ogniArea;
+  const areaAltroCliente = visibili.find(a => a.id === 'AC' || a.id === 'SF_AC');
+  const areeGriglia = visibili.filter(a => a !== areaAltroCliente);
+  const tutteAree = aree2027 ? ogniArea : [...areeGriglia, ...(areaAltroCliente ? [areaAltroCliente] : [])];
+  const areeUtili = (aree2027 ? visibili : tutteAree).filter(a => a.id !== 'ASS');
+  const altrove = aree2027 ? MONDI.filter(m => m.id !== ambiente && m.az === mondo(ambiente).az).map(m => ({ m, aree:areeDiMondo(ogniArea, m.id) })).filter(x => x.aree.length) : [];
+  const gruppiAltrove = altrove.map(({ m, aree }) => (
+    <optgroup key={m.id} label={nomeMondo(m.id)}>
+      {aree.map(a => <option key={a.id} value={a.id}>{a.emoji} {a.nome}</option>)}
+    </optgroup>
+  ));
   const isSplit = Array.isArray(dati.segmenti) && dati.segmenti.length > 0;
   const areaSingola = tutteAree.find(a => a.id === dati.area);
   const oreSplit = isSplit ? dati.segmenti.filter(s=>s.area&&s.area!=='ASS').reduce((t,s)=>t+calcOre(s.inizio,s.fine,s.pausa),0) : 0;
@@ -1087,7 +1413,7 @@ function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavora
   const confermaLS = () => {
     const nome = nuovoLS.trim();
     if (!nome || !setLavorazioni) return;
-    const id = Date.now();
+    const id = nuovoIdLavoro(ambiente);
     setLavorazioni(prev => [...prev, { id, nome }]);
     onChange({ ...dati, area: `LS_${id}` });
     setNuovoLS(''); setAddingLS(false);
@@ -1126,12 +1452,18 @@ function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavora
             {agente.extra && <span style={{ background:'#ffedd5', color:'#c2410c', fontSize:'0.7rem', padding:'2px 8px', borderRadius:99, fontWeight:600 }}>aggiunto</span>}
             {agente.shift_inizio && <div style={{ fontSize:'0.72rem', color:'#9ca3af', marginTop:3 }}>Pianificato: {pianoRiga(agente)}</div>}
             {agente.telefono && <TelefonoOperatore numero={agente.telefono}/>}
+            {onTogli && (
+              <div style={{ marginTop:8 }}>
+                <div style={{ fontSize:'0.74rem', color:'#92400e', marginBottom:6 }}>Questo nome non è più sul turno in PLAN.</div>
+                <button onClick={onTogli} style={{ background:'#fff', border:'1px solid #fecaca', color:'#dc2626', borderRadius:8, padding:'6px 12px', fontSize:'0.78rem', fontWeight:700, cursor:'pointer' }}>Togli dal rapporto</button>
+              </div>
+            )}
           </div>
           <button onClick={onChiudi} style={{ width:36, height:36, borderRadius:'50%', background:'#f3f4f6', border:'none', fontSize:'1.3rem', cursor:'pointer', fontWeight:700, flexShrink:0 }}>×</button>
         </div>
 
         {!isSplit && <>
-          <div style={{ fontSize:'0.68rem', fontWeight:700, color:'#9ca3af', textTransform:'uppercase', letterSpacing:'0.06em', marginBottom:8 }}>Area di servizio — HRS Stadio</div>
+          <div style={{ fontSize:'0.68rem', fontWeight:700, color:'#9ca3af', textTransform:'uppercase', letterSpacing:'0.06em', marginBottom:8 }}>Area di servizio — {aree2027 ? nomeMondo(ambiente) : 'HRS Stadio'}</div>
           <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:8, marginBottom:setLavorazioni && addingLS ? 8 : '1rem' }}>
             {areeGriglia.map(a => (
               <button key={a.id} onClick={()=>onChange({...dati,area:dati.area===a.id?null:a.id})}
@@ -1142,7 +1474,7 @@ function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavora
               </button>
             ))}
             {/* Cella "+" per creare al volo una nuova Lavorazione Speciale HRS */}
-            {setLavorazioni && (
+            {setLavorazioni && (!aree2027 || mondo(ambiente).az === 'BEL') && (
               <button onClick={()=>setAddingLS(true)}
                 style={{ padding:'0.9rem 4px', borderRadius:14, border:'2px dashed #cbd5e1',
                   background:'#f8fafc', color:'#475569',
@@ -1180,6 +1512,13 @@ function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavora
               </button>
             );
           })()}
+          {altrove.length > 0 && (
+            <select value={altrove.some(x=>x.aree.some(a=>a.id===dati.area)) ? dati.area : ''} onChange={e=>onChange({...dati,area:e.target.value||null})}
+              style={{ width:'100%', border:'2px solid #e5e7eb', borderRadius:12, padding:'0.7rem', fontSize:'0.9rem', background:'#fff', color:'#374151', marginBottom:'1rem' }}>
+              <option value="">{altrove[0].m.cantiere==='Serfontana' ? 'Ha lavorato a Serfontana…' : 'Ha lavorato allo Stadio…'}</option>
+              {gruppiAltrove}
+            </select>
+          )}
           {dati.area && dati.area!=='ASS' && <>
             <div style={{ fontSize:'0.68rem', fontWeight:700, color:'#9ca3af', textTransform:'uppercase', letterSpacing:'0.06em', marginBottom:8 }}>Orario</div>
             <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr 80px', gap:10, marginBottom:'1rem' }}>
@@ -1235,6 +1574,7 @@ function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavora
                   style={{ width:'100%', border:'2px solid #e5e7eb', borderRadius:10, padding:'0.6rem', fontSize:'0.9rem', background:'#fff', marginBottom:8 }}>
                   <option value="">— Seleziona area —</option>
                   {areeUtili.map(a=><option key={a.id} value={a.id}>{a.emoji} {a.nome}</option>)}
+                  {gruppiAltrove}
                 </select>
                 <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr 78px', gap:8 }}>
                   <input type="time" value={seg.inizio||'07:00'} onChange={e=>setSeg(idx,{inizio:e.target.value})}
@@ -1268,7 +1608,7 @@ function ModaleAgente({ agente, dati, onChange, onChiudi, lavorazioni, setLavora
 }
 
 // ── PICKER COLLABORATORI ──────────────────────────────────────────────────────
-function PickerCollaboratori({ tuttiAgenti, nomiGiaPresenti, onScegli, onChiudi }) {
+function PickerCollaboratori({ tuttiAgenti, nomiGiaPresenti, onScegli, onApri = null, onChiudi }) {
   const [cerca, setCerca] = useState('');
   const filtrati = tuttiAgenti.filter(a => a.name.toLowerCase().includes(cerca.toLowerCase()));
   return (
@@ -1285,11 +1625,11 @@ function PickerCollaboratori({ tuttiAgenti, nomiGiaPresenti, onScegli, onChiudi 
           {filtrati.map(a => {
             const presente = nomiGiaPresenti.includes(a.name);
             return (
-              <button key={a.id} onClick={()=>!presente&&onScegli(a)} disabled={presente}
+              <button key={a.id} onClick={()=>presente?(onApri&&onApri(a)):onScegli(a)} disabled={presente&&!onApri}
                 style={{ width:'100%', textAlign:'left', padding:'0.9rem 1rem', background:'none', border:'none', borderBottom:'1px solid #f3f4f6', fontSize:'1rem', fontWeight:600,
-                  color:presente?'#d1d5db':'#111827', cursor:presente?'default':'pointer' }}>
+                  color:presente&&!onApri?'#d1d5db':'#111827', cursor:presente&&!onApri?'default':'pointer' }}>
                 {a.name}
-                {presente && <span style={{ fontSize:'0.7rem', color:'#d1d5db', marginLeft:8, fontWeight:400 }}>già pianificato</span>}
+                {presente && <span style={{ fontSize:'0.7rem', color:onApri?'#6b7280':'#d1d5db', marginLeft:8, fontWeight:400 }}>{onApri?'già in elenco · apri':'già pianificato'}</span>}
               </button>
             );
           })}
@@ -1300,7 +1640,28 @@ function PickerCollaboratori({ tuttiAgenti, nomiGiaPresenti, onScegli, onChiudi 
 }
 
 // ── MODALE CONDIVIDI ──────────────────────────────────────────────────────────
-function ModaleCondividi({ agenti, datiAgenti, osservazioni, lavorazioni, dataOggi, onChiudi, fileSezioni = {}, nuoviFileSez = {}, anteprima = false }) {
+// Dal 01.01.2027 il rapporto generale e' uno per azienda: qui si sceglie quale.
+export function ScegliAzienda({ onScegli, onChiudi }) {
+  return (
+    <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.65)', zIndex:60, display:'flex', flexDirection:'column', justifyContent:'flex-end' }}
+      onClick={onChiudi}>
+      <div style={{ background:'#fff', borderRadius:'24px 24px 0 0', padding:'1.25rem 1.25rem 2rem' }} onClick={e=>e.stopPropagation()}>
+        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'0.5rem' }}>
+          <span style={{ fontWeight:800, fontSize:'1rem', color:'#111827' }}>Quale rapporto?</span>
+          <button onClick={onChiudi} style={{ width:36, height:36, borderRadius:'50%', background:'#f3f4f6', border:'none', fontSize:'1.3rem', cursor:'pointer', fontWeight:700 }}>×</button>
+        </div>
+        <div style={{ fontSize:'0.8rem', color:'#6b7280', marginBottom:'1rem' }}>Ognuno ha le sue ore e la carta intestata della sua azienda.</div>
+        <BottoniMondi onScegli={id=>{ onScegli(id); onChiudi(); }}/>
+      </div>
+    </div>
+  );
+}
+
+// Le righe di una sezione: una per fascia, anche se la stessa persona ci torna
+// due volte nella giornata.
+export const righeSezione = (agenti, dati, areaId) => agenti.flatMap(a => getSegmenti(dati[a.id]).filter(s => s.area === areaId)
+  .map(s => ({ nome:a.nome, area:areaId, inizio:s.inizio, fine:s.fine, pausa:s.pausa, nota:dati[a.id]?.nota })));
+function ModaleCondividi({ agenti, datiAgenti, osservazioni, lavorazioni, dataOggi, ambiente = null, onChiudi, fileSezioni = {}, nuoviFileSez = {}, anteprima = false }) {
   // Foto di una sezione: quelle gia' sul bucket + quelle scelte e non ancora inviate.
   const fotoDiArea = (areaId) => [
     ...(fileSezioni[areaId]||[])
@@ -1310,10 +1671,12 @@ function ModaleCondividi({ agenti, datiAgenti, osservazioni, lavorazioni, dataOg
       .filter(n => (n.f?.type||'').startsWith('image/'))
       .map(n => ({ src:n.f, nome:n.f.name })),
   ];
-  const aree = [
+  const tutteLeAree = [
     ...AREE_TUTTE,
     ...lavorazioni.map(l => ({...LS_BASE, id:`LS_${l.id}`, nome:l.nome}))
   ];
+  // Dal 01.01.2027 si condividono solo le sezioni dell'azienda in cui si sta.
+  const aree = ambiente && dueAziende(dataOggi) ? areeDiMondo(tutteLeAree, ambiente, true) : tutteLeAree;
   return (
     <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.65)', zIndex:50, display:'flex', flexDirection:'column', justifyContent:'flex-end' }}>
       <div style={{ background:'#fff', borderRadius:'24px 24px 0 0', padding:'1.25rem 1.25rem 2rem' }}>
@@ -1332,15 +1695,11 @@ function ModaleCondividi({ agenti, datiAgenti, osservazioni, lavorazioni, dataOg
           const agentiSez = agenti.filter(a => getSegmenti(datiAgenti[a.id]).some(s=>s.area===area.id));
           if (agentiSez.length===0) return null;
           // Per split: passa i dati del segmento specifico di questa area (non l'intero orario)
-          const datiSez = agentiSez.map(a => {
-            const d = datiAgenti[a.id] || {};
-            const seg = getSegmenti(d).find(s=>s.area===area.id) || {};
-            return { nome:a.nome, area:area.id, inizio:seg.inizio, fine:seg.fine, pausa:seg.pausa, nota:d.nota };
-          });
+          const datiSez = righeSezione(agentiSez, datiAgenti, area.id);
           const oss = osservazioni[area.id]||'';
           const foto = fotoDiArea(area.id);
           return (
-            <button key={area.id} onClick={()=>{ apriPdfRapporto(area, datiSez, oss, dataOggi, foto); onChiudi(); }}
+            <button key={area.id} onClick={()=>{ apriPdfRapporto(area, datiSez, oss, dataOggi, foto, ambiente); onChiudi(); }}
               style={{ width:'100%', display:'flex', alignItems:'center', gap:12, padding:'1rem', background:area.light, border:`1px solid ${area.border}`, borderRadius:14, marginBottom:8, cursor:'pointer' }}>
               <span style={{ color:area.bg, display:'inline-flex' }}><Icon name={area.icon} size={20}/></span>
               <div style={{ textAlign:'left', flex:1 }}>
@@ -1365,12 +1724,16 @@ const THUMB_PDF = { width:56, height:56, borderRadius:8, border:'1px solid #e5e7
 const THUMB_X = { position:'absolute', top:-6, right:-6, width:20, height:20, borderRadius:'50%', background:'#fff', border:'1px solid #fecaca', color:'#dc2626', fontSize:'0.8rem', fontWeight:800, lineHeight:1, cursor:'pointer', padding:0, display:'flex', alignItems:'center', justifyContent:'center' };
 
 // ── VISTA OGGI ────────────────────────────────────────────────────────────────
-function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni, setOsservazioni, lavorazioni, setLavorazioni, tuttiAgenti, inviato, setInviato, reportOggi, setReportOggi, dataOggi, pendenzeAperte = [], onApriPendenze = () => {}, fileSezioni = {}, setFileSezioni = () => {}, nuoviFileSez = {}, setNuoviFileSez = () => {}, bozzaValutataRef = null }) {
+export function VistaOggi({ ambiente = 'BEL_ST', agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni, setOsservazioni, lavorazioni, setLavorazioni, tuttiAgenti, inviato, setInviato, reportOggi, setReportOggi, dataOggi, pendenzeAperte = [], onApriPendenze = () => {}, fileSezioni = {}, setFileSezioni = () => {}, nuoviFileSez = {}, setNuoviFileSez = () => {}, bozzaValutataRef = null }) {
   const [modaleAgente, setModaleAgente] = useState(null);
   const [picker, setPicker] = useState(false);
   const [addLav, setAddLav] = useState(false);
   const [nomeLav, setNomeLav] = useState('');
   const [conferma, setConferma] = useState(false);
+  // Dal 01.01.2027 il generale si fa per azienda: prima si sceglie quale.
+  // Nel rapporto di un reparto ci sono solo le ore fatte nelle sue aree.
+  const vaiGenerale = () => apriPdfGenerale(agentiRep,datiAgenti,osservazioni,lavorazioni,dataOggi,
+    dueRep ? ambiente : null);
   const [showCondividi, setShowCondividi] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [notaGen, setNotaGen] = useState('');
@@ -1424,6 +1787,11 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
       alert('Errore durante l\'eliminazione dell\'allegato.');
     }
   };
+
+  // Nessuno cambia ditta per la zona in cui ha lavorato.
+  useEffect(() => {
+    if (dueAziende(dataOggi)) setDatiAgenti(d => zoneDellaDitta(agenti, d));
+  }, [agenti, datiAgenti, dataOggi, setDatiAgenti]);
 
   // Ripristino bozza salvata (solo se il rapporto non e' ancora stato inviato).
   // Si esegue quando cambia la data: se esiste una bozza per quella data, la applica.
@@ -1504,8 +1872,12 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
     if (Array.isArray(d.segmenti)) return d.segmenti.some(s=>s.area);
     return !!d.area;
   };
-  const nonAss = agenti.filter(a=>!isAssegnato(a));
-  const assegnati = agenti.length - nonAss.length;
+  const dueRep = dueAziende(dataOggi);
+  const agentiRep = dueRep
+    ? agenti.filter(a => inReparto(a.reparti, getSegmenti(datiAgenti[a.id]), ambiente))
+    : agenti;
+  const nonAss = agentiRep.filter(a=>!isAssegnato(a) || (dueRep && daAssegnareIn(getSegmenti(datiAgenti[a.id]), ambiente)));
+  const assegnati = agentiRep.length - nonAss.length;
   const agenteAperto = modaleAgente!==null ? agenti.find(a=>a.id===modaleAgente) : null;
 
   const doInvia = async () => {
@@ -1580,51 +1952,44 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
         const extraAgentIds = Object.keys(extrasByAgent);
         if (extraAgentIds.length > 0) {
           try {
-            let hrsServiceId = null;
-            const { data: svcData } = await c.from('services').select('id').ilike('name','%HRS%Stadio%').limit(1);
-            if (svcData && svcData[0]) hrsServiceId = svcData[0].id;
-
+            // Il servizio lo dice l'area (prima si prendeva il primo «Stadio»
+            // che capitava). Chi ha lavorato per due servizi ha due turni.
+            const { data: svcTutti } = await c.from('services').select('id,name').ilike('name','%HRS%');
             for (const agId of extraAgentIds) {
-              const segs = extrasByAgent[agId].sort((a,b)=>String(a.inizio).localeCompare(String(b.inizio)));
-              const startAgg = segs[0].inizio;
-              const endAgg = segs[segs.length-1].fine;
-              const oreAgg = segs.reduce((t,s)=>t+calcOre(s.inizio,s.fine,s.pausa), 0);
-              const notesAgg = segs.length > 1
-                ? `Split HRS: ${segs.map(s=>`${s.area} ${String(s.inizio).slice(0,5)}-${String(s.fine).slice(0,5)}`).join(' + ')}`
-                : 'Aggiunto come extra da JAS via HRS';
-
-              const { data: existingShifts } = await c.from('shifts')
-                .select('id, from_hrs_extra')
-                .eq('agent_id', agId).eq('date', dataOggi).limit(1);
-
-              let shiftId = null;
-              if (existingShifts && existingShifts.length > 0) {
-                shiftId = existingShifts[0].id;
-                if (existingShifts[0].from_hrs_extra) {
-                  await c.from('shifts').update({
-                    start_time: startAgg,
-                    end_time: endAgg,
-                    actual_h: oreAgg,
-                    notes: notesAgg,
-                  }).eq('id', shiftId);
+              const perServizio = new Map();
+              extrasByAgent[agId].forEach(e => {
+                const svc = servizioDiArea(e.area, dataOggi, svcTutti);
+                if (!svc) { console.warn('Nessun servizio di PLAN per area', e.area); return; }
+                if (!perServizio.has(svc.id)) perServizio.set(svc.id, []);
+                perServizio.get(svc.id).push(e);
+              });
+              const { data: esistenti } = await c.from('shifts')
+                .select('id, from_hrs_extra, service_id')
+                .eq('agent_id', agId).eq('date', dataOggi);
+              for (const [svcId, lista] of perServizio) {
+                const segs = lista.sort((a,b)=>String(a.inizio).localeCompare(String(b.inizio)));
+                const startAgg = segs[0].inizio;
+                const endAgg = segs[segs.length-1].fine;
+                const oreAgg = segs.reduce((t,s)=>t+calcOre(s.inizio,s.fine,s.pausa), 0);
+                const notesAgg = segs.length > 1
+                  ? `Split HRS: ${segs.map(s=>`${s.area} ${String(s.inizio).slice(0,5)}-${String(s.fine).slice(0,5)}`).join(' + ')}`
+                  : 'Aggiunto come extra da JAS via HRS';
+                // Prima del 2027 vale qualunque turno del giorno, come sempre.
+                const gia = (esistenti||[]).find(x=>x.service_id===svcId)
+                  || (String(dataOggi) < DATA_DUE_AZIENDE ? (esistenti||[])[0] : null);
+                let shiftId = gia ? gia.id : null;
+                if (gia && gia.from_hrs_extra) {
+                  await c.from('shifts').update({ start_time:startAgg, end_time:endAgg, actual_h:oreAgg, notes:notesAgg }).eq('id', gia.id);
+                } else if (!gia) {
+                  const { data: newShift } = await c.from('shifts').insert({
+                    agent_id: agId, service_id: svcId, date: dataOggi,
+                    start_time: startAgg, end_time: endAgg, actual_h: oreAgg,
+                    notes: notesAgg, from_hrs_extra: true,
+                  }).select().single();
+                  if (newShift) shiftId = newShift.id;
                 }
-              } else {
-                const { data: newShift } = await c.from('shifts').insert({
-                  agent_id: agId,
-                  service_id: hrsServiceId,
-                  date: dataOggi,
-                  start_time: startAgg,
-                  end_time: endAgg,
-                  actual_h: oreAgg,
-                  notes: notesAgg,
-                  from_hrs_extra: true,
-                }).select().single();
-                if (newShift) shiftId = newShift.id;
-              }
-
-              // Linka tutte le entries (una per segmento) alla stessa shift.
-              if (shiftId) {
-                for (const s of segs) {
+                // Linka tutte le entries (una per segmento) alla stessa shift.
+                if (shiftId) for (const s of segs) {
                   await c.from('hrs_report_entries').update({ linked_shift_id: shiftId }).eq('id', s.id);
                 }
               }
@@ -1713,7 +2078,7 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
 
   const renderSezione = (area) => {
     // Un agente appare in una sezione se ha almeno un segmento con quell'area.
-    const agentiSez = agenti.filter(a=>getSegmenti(datiAgenti[a.id]).some(s=>s.area===area.id)).sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','it'));
+    const agentiSez = agentiRep.filter(a=>getSegmenti(datiAgenti[a.id]).some(s=>s.area===area.id)).sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','it'));
     return (
       <div key={area.id} style={{ marginBottom:'1rem' }}>
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', background:area.light, border:`1px solid ${area.border}`, borderRadius:14, padding:'0.75rem 1rem', marginBottom:6 }}>
@@ -1822,11 +2187,11 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
       {/* Barra progresso */}
       <div style={{ background:'#fff', padding:'0.5rem 1rem', borderBottom:'1px solid #f3f4f6', flexShrink:0 }}>
         <div style={{ display:'flex', justifyContent:'space-between', fontSize:'0.78rem', color:'#6b7280', marginBottom:4 }}>
-          <span><b style={{ color:'#111827' }}>{assegnati}</b>/{agenti.length} assegnati</span>
+          <span><b style={{ color:'#111827' }}>{assegnati}</b>/{agentiRep.length} assegnati</span>
           {inviato && <span style={{ color:'#16a34a', fontWeight:700 }}>✓ Rapporto inviato</span>}
         </div>
         <div style={{ height:6, background:'#f3f4f6', borderRadius:99 }}>
-          <div style={{ height:'100%', background:ORANGE, borderRadius:99, width:`${agenti.length?(assegnati/agenti.length)*100:0}%`, transition:'width 0.3s' }}/>
+          <div style={{ height:'100%', background:ORANGE, borderRadius:99, width:`${agentiRep.length?(assegnati/agentiRep.length)*100:0}%`, transition:'width 0.3s' }}/>
         </div>
       </div>
 
@@ -1890,30 +2255,53 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
           </div>
         )}
 
-        {/* Sezioni fisse */}
-        {AREE_FISSE.map(a=>renderSezione(a))}
-        {/* Sezioni legacy (es. Glassfloor): mostrate solo se ci sono agenti assegnati */}
-        {AREE_LEGACY.filter(a=>agenti.some(ag=>getSegmenti(datiAgenti[ag.id]).some(s=>s.area===a.id))).map(a=>renderSezione(a))}
-
-        {/* Lavori Speciali */}
-        <div style={{ marginBottom:'1rem' }}>
-          <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:8 }}>
-            <span style={{ fontWeight:700, color:'#b45309', display:'inline-flex', alignItems:'center', gap:6 }}>
-              <Icon name="wrench" size={18}/>Lavori Speciali
-            </span>
-            <button onClick={()=>setAddLav(true)} style={{ background:'#fef3c7', color:'#92400e', border:'none', borderRadius:10, padding:'0.4rem 0.8rem', fontWeight:700, fontSize:'0.8rem', cursor:'pointer' }}>+ Aggiungi</button>
-          </div>
-          {addLav && (
-            <div style={{ display:'flex', gap:8, marginBottom:8 }}>
-              <input autoFocus placeholder="Nome lavorazione…" value={nomeLav} onChange={e=>setNomeLav(e.target.value)}
-                style={{ flex:1, border:'2px solid #fcd34d', borderRadius:12, padding:'0.7rem', fontSize:'1rem', background:'#fffbeb' }}/>
-              <button onClick={()=>{ if(nomeLav.trim()){setLavorazioni(p=>[...p,{id:Date.now(),nome:nomeLav.trim()}]);setNomeLav('');setAddLav(false);}}}
-                style={{ background:'#f59e0b', color:'#fff', border:'none', borderRadius:12, padding:'0.7rem 1rem', fontWeight:700, cursor:'pointer' }}>OK</button>
+        {/* Sezioni. Dal 01.01.2027 sono divise fra le due aziende: a decidere
+            e' l'area, quindi chi lavora in due aree di aziende diverse appare
+            in tutt'e due le sezioni. "Assente" resta fuori da tutt'e due. */}
+        {(() => {
+          const legacyVive = AREE_LEGACY.filter(a=>agentiRep.some(ag=>getSegmenti(datiAgenti[ag.id]).some(s=>s.area===a.id)));
+          // Lavori Speciali: quelli che JAS crea al volo, sempre di BELOEDIL,
+          // nel cantiere in cui li ha creati.
+          const lavMondo = dueRep ? lavorazioni.filter(l=>mondoDiArea(`LS_${l.id}`)===ambiente) : lavorazioni;
+          const bloccoLavoriSpeciali = (
+          <div key="LS" style={{ marginBottom:'1rem' }}>
+            <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:8 }}>
+              <span style={{ fontWeight:700, color:'#b45309', display:'inline-flex', alignItems:'center', gap:6 }}>
+                <Icon name="wrench" size={18}/>Lavori Speciali
+              </span>
+              <button onClick={()=>setAddLav(true)} style={{ background:'#fef3c7', color:'#92400e', border:'none', borderRadius:10, padding:'0.4rem 0.8rem', fontWeight:700, fontSize:'0.8rem', cursor:'pointer' }}>+ Aggiungi</button>
             </div>
-          )}
-          {lavorazioni.length===0&&!addLav && <div style={{ textAlign:'center', color:'#9ca3af', fontSize:'0.78rem', fontStyle:'italic', padding:'0.5rem' }}>Nessuna lavorazione aggiunta</div>}
-          {lavorazioni.map(lav=>renderSezione({...LS_BASE, id:`LS_${lav.id}`, nome:lav.nome}))}
-        </div>
+            {addLav && (
+              <div style={{ display:'flex', gap:8, marginBottom:8 }}>
+                <input autoFocus placeholder="Nome lavorazione…" value={nomeLav} onChange={e=>setNomeLav(e.target.value)}
+                  style={{ flex:1, border:'2px solid #fcd34d', borderRadius:12, padding:'0.7rem', fontSize:'1rem', background:'#fffbeb' }}/>
+                <button onClick={()=>{ if(nomeLav.trim()){setLavorazioni(p=>[...p,{id:nuovoIdLavoro(dueRep?ambiente:null),nome:nomeLav.trim()}]);setNomeLav('');setAddLav(false);}}}
+                  style={{ background:'#f59e0b', color:'#fff', border:'none', borderRadius:12, padding:'0.7rem 1rem', fontWeight:700, cursor:'pointer' }}>OK</button>
+              </div>
+            )}
+            {lavMondo.length===0&&!addLav && <div style={{ textAlign:'center', color:'#9ca3af', fontSize:'0.78rem', fontStyle:'italic', padding:'0.5rem' }}>Nessuna lavorazione aggiunta</div>}
+            {lavMondo.map(lav=>renderSezione({...LS_BASE, id:`LS_${lav.id}`, nome:lav.nome}))}
+          </div>
+          );
+          if (!dueAziende(dataOggi)) return (
+            <>
+              {areeDelGiorno(dataOggi).map(a=>renderSezione(a))}
+              {legacyVive.map(a=>renderSezione(a))}
+              {bloccoLavoriSpeciali}
+            </>
+          );
+          // Un ambiente alla volta: solo le aree del reparto. Chi lavora anche
+          // nell'altro si vede di la', con le ore che ha fatto di la'.
+          const assente = AREE_FISSE.find(a=>a.id==='ASS');
+          const sue = areeDiMondo([...areeDelGiorno(dataOggi), ...legacyVive], ambiente);
+          return (
+            <>
+              {sue.map(a=>renderSezione(a))}
+              {mondo(ambiente)?.az==='BEL' && bloccoLavoriSpeciali}
+              {assente && renderSezione(assente)}
+            </>
+          );
+        })()}
 
         {/* Nota generale */}
         <div style={{ marginBottom:'1rem' }}>
@@ -1935,9 +2323,9 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
         {inviato ? (
           <div style={{ display:'flex', flexDirection:'column', gap:8 }}>
             <div style={{ display:'flex', gap:8 }}>
-              <button onClick={()=>apriPdfGenerale(agenti,datiAgenti,osservazioni,lavorazioni,dataOggi)}
+              <button onClick={vaiGenerale}
                 style={{ flex:1, padding:'0.85rem', borderRadius:14, border:'none', background:'#7c3aed', color:'#fff', fontWeight:700, fontSize:'0.82rem', cursor:'pointer' }}>
-                📄 PDF Generale
+                📄 PDF {dueAziende(dataOggi) ? mondo(ambiente).cantiere : 'Generale'}
               </button>
               <button onClick={()=>setShowCondividi(true)}
                 style={{ flex:1, padding:'0.85rem', borderRadius:14, border:'none', background:'#16a34a', color:'#fff', fontWeight:700, fontSize:'0.82rem', cursor:'pointer', display:'inline-flex', alignItems:'center', justifyContent:'center', gap:6 }}>
@@ -1968,9 +2356,9 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
           <div style={{ display:'flex', flexDirection:'column', gap:8 }}>
             {assegnati > 0 && (
               <div style={{ display:'flex', gap:8 }}>
-                <button onClick={()=>apriPdfGenerale(agenti,datiAgenti,osservazioni,lavorazioni,dataOggi)}
+                <button onClick={vaiGenerale}
                   style={{ flex:1, padding:'0.85rem 0.5rem', borderRadius:14, border:`2px solid #7c3aed`, background:'transparent', color:'#7c3aed', fontWeight:700, fontSize:'0.82rem', cursor:'pointer' }}>
-                  👁 Generale
+                  👁 {dueAziende(dataOggi) ? mondo(ambiente).cantiere : 'Generale'}
                 </button>
                 <button onClick={()=>setShowCondividi(true)}
                   style={{ flex:1, padding:'0.85rem 0.5rem', borderRadius:14, border:'2px solid #16a34a', background:'transparent', color:'#16a34a', fontWeight:700, fontSize:'0.82rem', cursor:'pointer' }}>
@@ -1979,7 +2367,20 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
               </div>
             )}
             <button onClick={()=>{
-              if(nonAss.length>0){alert(`Ci sono ${nonAss.length} collaboratori non ancora assegnati. Assegnali prima di inviare.`);return;}
+              // Il rapporto parte intero, per tutt'e due i reparti: chi non e'
+              // assegnato (anche di la') ne resterebbe fuori senza che si veda.
+              const senza = agenti.filter(a=>!isAssegnato(a));
+              if(senza.length>0){
+                const altrove = dueRep ? MONDI.filter(m=>m.id!==ambiente)
+                  .map(m=>({ m, chi:senza.filter(a=>a.reparti?.includes(m.id)) })).filter(x=>x.chi.length) : [];
+                alert(`Ci sono ${senza.length} collaboratori non ancora assegnati. Assegnali prima di inviare.`
+                  + altrove.map(({m,chi})=>`\n\n${nomeMondo(m.id)}: ${chi.map(a=>a.nome).join(', ')}`).join(''));
+                return;
+              }
+              // Pianificato in piu' mondi ma con le ore solo in qualcuno.
+              const manca = a => (a.reparti||[]).filter(m=>inReparto(a.reparti, getSegmenti(datiAgenti[a.id]), m) && daAssegnareIn(getSegmenti(datiAgenti[a.id]), m));
+              const meta = dueRep ? agenti.filter(a=>manca(a).length) : [];
+              if(meta.length>0 && !window.confirm(`In PLAN sono pianificati anche altrove, ma quelle ore mancano:\n\n${meta.map(a=>`${a.nome} → ${manca(a).map(nomeMondo).join(', ')}`).join('\n')}\n\nInvio lo stesso?`)) return;
               setConferma(true);
             }} style={{ width:'100%', padding:'1.1rem', borderRadius:16, border:'none', background:ORANGE, color:'#fff', fontWeight:800, fontSize:'1.1rem', cursor:'pointer', display:'inline-flex', alignItems:'center', justifyContent:'center', gap:8 }}>
               <Icon name="share" size={18}/>Invia Rapporto
@@ -1990,18 +2391,24 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
 
       {/* Modali */}
       {modaleAgente!==null && agenteAperto && (
-        <ModaleAgente agente={agenteAperto} dati={datiAgenti[modaleAgente]||{}}
+        <ModaleAgente dataOggi={dataOggi} ambiente={dueRep?ambiente:null} agente={agenteAperto} dati={datiAgenti[modaleAgente]||{}}
           onChange={d=>upd(modaleAgente,d)} onChiudi={()=>setModaleAgente(null)}
+          onTogli={agenteAperto.fuoriPlan && giornataRiaperta(dataOggi) ? ()=>{
+            const id=modaleAgente; setModaleAgente(null);
+            setAgenti(p=>p.filter(a=>a.id!==id));
+            setDatiAgenti(p=>{const n={...p};delete n[id];return n;});
+          } : null}
           lavorazioni={lavorazioni} setLavorazioni={setLavorazioni}/>
       )}
       {picker && (
         <PickerCollaboratori tuttiAgenti={tuttiAgenti} nomiGiaPresenti={agenti.map(a=>a.nome)}
-          onScegli={ag=>{setAgenti(p=>[...p,{id:ag.id,nome:ag.name,extra:true}]);setDatiAgenti(p=>({...p,[ag.id]:{inizio:'07:00',fine:'17:00',pausa:'30',...(p[ag.id]||{})}}));setPicker(false);setTimeout(()=>setModaleAgente(ag.id),120);}}
+          onApri={dueRep?ag=>{const x=agenti.find(a=>a.nome===ag.name);setPicker(false);if(x)setTimeout(()=>setModaleAgente(x.id),120);}:null}
+          onScegli={ag=>{setAgenti(p=>[...p,{id:ag.id,nome:ag.name,extra:true,...(dueRep?{reparti:[ambiente]}:{})}]);setDatiAgenti(p=>({...p,[ag.id]:{inizio:'07:00',fine:'17:00',pausa:'30',...(p[ag.id]||{})}}));setPicker(false);setTimeout(()=>setModaleAgente(ag.id),120);}}
           onChiudi={()=>setPicker(false)}/>
       )}
       {showCondividi && (
-        <ModaleCondividi agenti={agenti} datiAgenti={datiAgenti} osservazioni={osservazioni}
-          lavorazioni={lavorazioni} dataOggi={dataOggi} onChiudi={()=>setShowCondividi(false)}
+        <ModaleCondividi agenti={agentiRep} datiAgenti={datiAgenti} osservazioni={osservazioni}
+          lavorazioni={lavorazioni} dataOggi={dataOggi} ambiente={ambiente} onChiudi={()=>setShowCondividi(false)}
           fileSezioni={fileSezioni} nuoviFileSez={nuoviFileSez} anteprima={!inviato}/>
       )}
       {lightboxSez && <LightboxImmagine file={lightboxSez} onChiudi={()=>setLightboxSez(null)}/>}
@@ -2009,8 +2416,14 @@ function VistaOggi({ agenti, setAgenti, datiAgenti, setDatiAgenti, osservazioni,
   );
 }
 
+// Turni di un giorno visti da un mondo: dal 2027 solo quelli dei suoi servizi,
+// prima del 2027 (o senza mondo scelto) tutti come sempre.
+export const turniDelMondo = (turni, dataIso, mondoId, mondoServizi) =>
+  (turni || []).filter(s => s.date === dataIso
+    && (!mondoId || !dueAziende(dataIso) || (mondoServizi?.get(s.service_id) || mondoId) === mondoId));
+
 // ── VISTA SETTIMANA ───────────────────────────────────────────────────────────
-function VistaSettimana({ shiftsSettimana, agentiDB, reports, ignoredDates, onSelectDate }) {
+export function VistaSettimana({ ambiente, mondoServizi, shiftsSettimana, agentiDB, reports, ignoredDates, onSelectDate }) {
   const oggi = new Date(); oggi.setHours(0,0,0,0);
   const giorni = Array.from({length:7},(_,i)=>{ const d=new Date(oggi);d.setDate(oggi.getDate()+i);return d; });
   const agMap={}; (agentiDB||[]).forEach(a=>{agMap[a.id]=a;});
@@ -2026,7 +2439,7 @@ function VistaSettimana({ shiftsSettimana, agentiDB, reports, ignoredDates, onSe
       passatiSenzaRapporto.unshift({d,iso});
   }
   const renderGiorno=(d,iso,mancante=false)=>{
-    const nomi=[...new Set(shiftsSettimana.filter(s=>s.date===iso).flatMap(s=>{
+    const nomi=[...new Set(turniDelMondo(shiftsSettimana,iso,ambiente,mondoServizi).flatMap(s=>{
       const n=agMap[s.agent_id]?.name;
       if(!n)return[];
       // Interinali: i nomi scritti in PLAN, non la sigla dell'agenzia.
@@ -2055,7 +2468,7 @@ function VistaSettimana({ shiftsSettimana, agentiDB, reports, ignoredDates, onSe
   };
   return(
     <div style={{flex:1,overflowY:'auto',padding:'1rem'}}>
-      <div style={{textAlign:'center',color:'#9ca3af',fontSize:'0.78rem',marginBottom:'1rem',fontWeight:500}}>Pianificazione · Sola lettura</div>
+      <div style={{textAlign:'center',color:'#9ca3af',fontSize:'0.78rem',marginBottom:'1rem',fontWeight:500}}>Pianificazione{ambiente?` · ${nomeMondo(ambiente)}`:''} · Sola lettura</div>
       {passatiSenzaRapporto.length>0&&(
         <div style={{marginBottom:'0.5rem'}}>
           <div style={{fontSize:'0.7rem',fontWeight:700,color:'#dc2626',textTransform:'uppercase',letterSpacing:'0.05em',marginBottom:6}}>⚠️ Rapporti mancanti — tocca per compilare</div>
@@ -2075,6 +2488,8 @@ function ModaleDettaglioArchivio({ report, onChiudi, onModifica }) {
   const [revisions,setRevisions]=useState([]);
   const [showCron,setShowCron]=useState(false);
   const [showSezPicker,setShowSezPicker]=useState(false);
+  const [sceltaAz,setSceltaAz]=useState(false);
+  const [mondiDi,setMondiDi]=useState(()=>()=>[]);   // dove era pianificato chi e' assente
   const [loading,setLoading]=useState(true);
   const [fileRpt,setFileRpt]=useState({});     // allegati per area
   const [lightboxRpt,setLightboxRpt]=useState(null);
@@ -2093,30 +2508,14 @@ function ModaleDettaglioArchivio({ report, onChiudi, onModifica }) {
         perArea[f.area].push({...f,url:u?.publicUrl||''});
       });
       setFileRpt(perArea);
-      const lavNomi=[...new Set((en||[]).filter(e=>e.area?.startsWith('LS_')).map(e=>e.lavorazione_nome).filter(Boolean))];
-      setLavRpt(lavNomi.map((nome,i)=>({id:`a${i}`,nome})));
+      setLavRpt(lavorazioniSalvate([...(en||[]),...(se||[])]));
+      if(dueAziende(report.date)){ const f=await leggiMondi(c,report.date,report.date); setMondiDi(()=>e=>f(report.date,e)); }
     }catch(e){console.error(e);}
     setLoading(false);
   })();},[report.id]);
   const oT=t=>t?new Date(t).toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'}):'';
-  const aree=[...AREE_TUTTE,...lavRpt.map(l=>({...LS_BASE,id:`LS_a${l.id}`,nome:l.nome}))];
-  // Raggruppa entries per agent per gestire i turni SPLIT (piu' righe stesso agent_id)
-  const _agByKey = {}; const datiRpt = {};
-  entries.forEach(e => {
-    const key = e.agent_id || `x_${e.id}`;
-    if (!_agByKey[key]) _agByKey[key] = { id:key, nome:e.agent_name };
-    if (!datiRpt[key]) datiRpt[key] = { segmenti: [], nota: '' };
-    datiRpt[key].segmenti.push({ area:e.area, inizio:e.inizio, fine:e.fine, pausa:e.pausa });
-    if (e.nota && !datiRpt[key].nota) datiRpt[key].nota = e.nota;
-  });
-  // Compatta i single-segmento nel formato piatto (retrocompatibile con codice esistente)
-  Object.keys(datiRpt).forEach(k => {
-    if (datiRpt[k].segmenti.length === 1) {
-      const s = datiRpt[k].segmenti[0];
-      datiRpt[k] = { area:s.area, inizio:s.inizio, fine:s.fine, pausa:s.pausa, nota:datiRpt[k].nota };
-    }
-  });
-  const agentiRpt = Object.values(_agByKey);
+  const aree=[...AREE_TUTTE,...lavRpt.map(l=>({...LS_BASE,id:`LS_${l.id}`,nome:l.nome}))];
+  const { agenti:agentiRpt, dati:datiRpt } = personeSalvate(entries, mondiDi);
   const ossRpt={};sezioni.forEach(s=>{ossRpt[s.area]=s.osservazione;});
 
   // Verifica se modificabile (entro 7 giorni, o se la giornata e' stata riaperta)
@@ -2167,7 +2566,7 @@ function ModaleDettaglioArchivio({ report, onChiudi, onModifica }) {
               <Icon name="edit" size={14}/>Modifica
             </button>
           )}
-          <button onClick={()=>apriPdfGenerale(agentiRpt,datiRpt,ossRpt,lavRpt,report.date)}
+          <button onClick={()=>{ if(dueAziende(report.date)) setSceltaAz(true); else apriPdfGenerale(agentiRpt,datiRpt,ossRpt,lavRpt,report.date); }}
             style={{flex:1,padding:'0.7rem',borderRadius:12,border:'none',background:'#7c3aed',color:'#fff',fontWeight:700,fontSize:'0.8rem',cursor:'pointer',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:6}}>
             <Icon name="download" size={14}/>PDF Generale
           </button>
@@ -2190,7 +2589,7 @@ function ModaleDettaglioArchivio({ report, onChiudi, onModifica }) {
                   <div style={{display:'flex',justifyContent:'space-between',background:area.light,border:`1px solid ${area.border}`,borderRadius:12,padding:'0.6rem 0.9rem',marginBottom:6}}>
                     <span style={{fontWeight:700,fontSize:'0.88rem',display:'inline-flex',alignItems:'center',gap:6}}>
                       <span style={{color:area.bg,display:'inline-flex'}}><Icon name={area.icon} size={18}/></span>
-                      {area.nome}
+                      {nomeAreaEsteso(area)}
                     </span>
                     <span style={{background:area.bg,color:'#fff',borderRadius:99,padding:'1px 8px',fontSize:'0.72rem',fontWeight:700}}>{agSez.length}</span>
                   </div>
@@ -2211,8 +2610,15 @@ function ModaleDettaglioArchivio({ report, onChiudi, onModifica }) {
         </div>
       </div>
 
+      {sceltaAz && <ScegliAzienda onScegli={(azId)=>apriPdfGenerale(agentiRpt,datiRpt,ossRpt,lavRpt,report.date,azId)} onChiudi={()=>setSceltaAz(false)}/>}
+
       {showSezPicker && (() => {
-        const sezioniDisponibili = aree.filter(a=>{const s=entries.filter(e=>e.area===a.id);return s.length>0;});
+        // Gli assenti dal 2027 hanno un PDF per ogni mondo in cui erano pianificati.
+        const conDati = aree.filter(a=>entries.some(e=>e.area===a.id));
+        const inMondo = (p, m) => !p.reparti?.length || p.reparti.includes(m);
+        const sezioniDisponibili = !dueAziende(report.date) ? conDati.map(area=>({ area, m:null }))
+          : MONDI.flatMap(m => areeDiMondo(conDati, m.id, true).map(area=>({ area, m:m.id })))
+              .filter(({area,m}) => area.id!=='ASS' || agentiRpt.some(p=>inMondo(p,m)&&getSegmenti(datiRpt[p.id]).some(s=>s.area==='ASS')));
         return (
           <div onClick={()=>setShowSezPicker(false)} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.7)',zIndex:60,display:'flex',alignItems:'flex-end',justifyContent:'center'}}>
             <div onClick={ev=>ev.stopPropagation()} style={{background:'#fff',borderRadius:'24px 24px 0 0',width:'100%',maxWidth:520,maxHeight:'80vh',display:'flex',flexDirection:'column'}}>
@@ -2228,23 +2634,19 @@ function ModaleDettaglioArchivio({ report, onChiudi, onModifica }) {
                 </div>
               </div>
               <div style={{padding:'1rem',overflowY:'auto',flex:1,display:'flex',flexDirection:'column',gap:8}}>
-                {sezioniDisponibili.map(area => {
-                  const numAg = entries.filter(e=>e.area===area.id).length;
+                {sezioniDisponibili.map(({area,m}) => {
+                  const suoi = agentiRpt.filter(p => (area.id!=='ASS' || !m || inMondo(p,m)) && getSegmenti(datiRpt[p.id]).some(s=>s.area===area.id));
                   return (
-                    <button key={area.id} onClick={()=>{
-                      const agSez=agentiRpt.filter(a=>getSegmenti(datiRpt[a.id]).some(s=>s.area===area.id));
-                      apriPdfRapporto(area,agSez.map(a=>{
-                        const seg=getSegmenti(datiRpt[a.id]).find(s=>s.area===area.id)||{};
-                        return {nome:a.nome,area:area.id,inizio:seg.inizio,fine:seg.fine,pausa:seg.pausa,nota:datiRpt[a.id]?.nota};
-                      }),ossRpt[area.id]||'',report.date,
-                      (fileRpt[area.id]||[]).filter(f=>(f.mime||'').startsWith('image/')).map(f=>({src:f.url,nome:f.filename})));
+                    <button key={`${m||''}${area.id}`} onClick={()=>{
+                      apriPdfRapporto(area,righeSezione(suoi,datiRpt,area.id),ossRpt[area.id]||'',report.date,
+                      (fileRpt[area.id]||[]).filter(f=>(f.mime||'').startsWith('image/')).map(f=>({src:f.url,nome:f.filename})), m);
                       setShowSezPicker(false);
                     }} style={{padding:'1rem 1.1rem',borderRadius:14,border:`2px solid ${area.bg||'#e5e7eb'}`,background:area.light||'#fff',color:'#111827',fontWeight:700,fontSize:'0.95rem',cursor:'pointer',display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}>
                       <span style={{display:'inline-flex',alignItems:'center',gap:8}}>
                         <span style={{color:area.bg,display:'inline-flex'}}><Icon name={area.icon} size={18}/></span>
-                        {area.nome}
+                        {m ? `${nomeMondo(m)} · ` : ''}{area.nome}
                       </span>
-                      <span style={{fontSize:'0.75rem',color:'#6b7280',fontWeight:600}}>{numAg} collaboratori</span>
+                      <span style={{fontSize:'0.75rem',color:'#6b7280',fontWeight:600}}>{suoi.length} collaboratori</span>
                     </button>
                   );
                 })}
@@ -2272,7 +2674,14 @@ function ModalePeriodo({ reports, onChiudi }) {
   const [busy, setBusy] = useState(false);
 
   // Aree per l'export periodo — include storiche (Glassfloor) per non nascondere rapporti passati.
-  const aree = AREE_TUTTE.filter(a=>a.id!=='ASS');
+  // Dal 2027 un PDF per mondo; i giorni fino al 31.12.2026 restano a parte,
+  // con il rapporto di prima.
+  const conDue = dataA >= DATA_DUE_AZIENDE;
+  const conPrima = dataDa < DATA_DUE_AZIENDE;
+  const [scelta, setScelta] = useState(null);           // un mondo, o 'PRIMA'
+  const sceltaOk = !conDue ? 'PRIMA' : (scelta === 'PRIMA' && !conPrima) ? null : scelta;
+  const mondoScelto = sceltaOk === 'PRIMA' ? null : sceltaOk;
+  const aree = (mondoScelto ? areeDiMondo(AREE_TUTTE, mondoScelto) : AREE_TUTTE.filter(a=>!a.dal)).filter(a=>a.id!=='ASS');
 
   const applicaPreset = (preset) => {
     const o = new Date(oggi+'T12:00:00');
@@ -2285,16 +2694,20 @@ function ModalePeriodo({ reports, onChiudi }) {
     setDataA(oggi);
   };
 
-  const reportsInPeriodo = reports.filter(r => r.date >= dataDa && r.date <= dataA);
+  const reportsInPeriodo = reports.filter(r => r.date >= dataDa && r.date <= dataA
+    && (!conDue || !sceltaOk || (mondoScelto ? r.date >= DATA_DUE_AZIENDE : r.date < DATA_DUE_AZIENDE)));
 
   const genera = async () => {
+    if (!sceltaOk) { alert('Scegli prima quale rapporto.'); return; }
     if (tipo==='sezione' && !areaFiltro) {
       alert('Seleziona una sezione');
       return;
     }
     setBusy(true);
     try {
-      await apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, dataDa, dataA);
+      const da = mondoScelto && dataDa < DATA_DUE_AZIENDE ? DATA_DUE_AZIENDE : dataDa;
+      const a = !mondoScelto && dataA >= DATA_DUE_AZIENDE ? '2026-12-31' : dataA;
+      await apriPdfPeriodo(reportsInPeriodo, tipo, areaFiltro, da, a, mondoScelto);
       onChiudi();
     } catch(e) { console.error(e); }
     setBusy(false);
@@ -2321,6 +2734,20 @@ function ModalePeriodo({ reports, onChiudi }) {
         </div>
 
         <div style={{padding:'1rem 1.25rem',overflowY:'auto',flex:1}}>
+
+          {conDue && (
+            <div style={{ marginBottom:18 }}>
+              <div style={{ fontSize:'0.72rem', fontWeight:700, color:'#6b7280', textTransform:'uppercase', letterSpacing:'0.05em', marginBottom:8 }}>Quale rapporto</div>
+              <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8 }}>
+                {[...MONDI.map(m=>({ id:m.id, nome:nomeMondo(m.id), tema:azienda(m.az).tema })), ...(conPrima ? [{ id:'PRIMA', nome:'Fino al 31.12.2026', tema:ORANGE_DARK }] : [])].map(x => (
+                  <button key={x.id} onClick={()=>{ setScelta(x.id); setAreaFiltro(null); }}
+                    style={{ padding:'0.7rem 0.4rem', borderRadius:12, border:`2px solid ${x.tema}`, background:sceltaOk===x.id?x.tema:'#fff', color:sceltaOk===x.id?'#fff':x.tema, fontWeight:700, fontSize:'0.8rem', cursor:'pointer' }}>
+                    {x.nome}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Tipo */}
           <div style={{ fontSize:'0.72rem', fontWeight:700, color:'#6b7280', textTransform:'uppercase', letterSpacing:'0.05em', marginBottom:8 }}>Tipo di rapporto</div>
@@ -2383,8 +2810,8 @@ function ModalePeriodo({ reports, onChiudi }) {
         </div>
 
         <div style={{ padding:'1rem 1.25rem', borderTop:'1px solid #f3f4f6', flexShrink:0 }}>
-          <button onClick={genera} disabled={busy || reportsInPeriodo.length===0 || (tipo==='sezione' && !areaFiltro)}
-            style={{ width:'100%', padding:'0.9rem', borderRadius:14, border:'none', background:(busy||reportsInPeriodo.length===0||(tipo==='sezione'&&!areaFiltro))?'#e5e7eb':ORANGE, color:'#fff', fontWeight:800, fontSize:'0.95rem', cursor:(busy||reportsInPeriodo.length===0)?'not-allowed':'pointer', display:'inline-flex', alignItems:'center', justifyContent:'center', gap:8 }}>
+          <button onClick={genera} disabled={busy || !sceltaOk || reportsInPeriodo.length===0 || (tipo==='sezione' && !areaFiltro)}
+            style={{ width:'100%', padding:'0.9rem', borderRadius:14, border:'none', background:(busy||!sceltaOk||reportsInPeriodo.length===0||(tipo==='sezione'&&!areaFiltro))?'#e5e7eb':ORANGE, color:'#fff', fontWeight:800, fontSize:'0.95rem', cursor:(busy||reportsInPeriodo.length===0)?'not-allowed':'pointer', display:'inline-flex', alignItems:'center', justifyContent:'center', gap:8 }}>
             {busy ? <span>Generazione in corso...</span> : <><Icon name="download" size={16}/>Genera ed esporta PDF</>}
           </button>
         </div>
@@ -2481,7 +2908,8 @@ function ModaleStatsCollaboratori({ reports, onChiudi }) {
   const goIndietro = () => { setTuttoArchivio(false); setMeseIdx(i => Math.min(i+1, mesiDisponibili.length-1)); };
   const goAvanti   = () => { setTuttoArchivio(false); setMeseIdx(i => Math.max(i-1, 0)); };
 
-  const areaMeta = id => AREE_TUTTE.find(a=>a.id===id) || (id?.startsWith('LS_') ? {...LS_BASE, id, nome:id} : {id, nome:id, bg:'#9ca3af', light:'#f3f4f6', border:'#e5e7eb'});
+  const areaMeta = id => { const a = AREE_TUTTE.find(x=>x.id===id); return a && { ...a, nome:nomeAreaEsteso(a) }; };
+  const areaInfo = id => areaMeta(id) || (id?.startsWith('LS_') ? {...LS_BASE, id, nome:id} : {id, nome:id, bg:'#9ca3af', light:'#f3f4f6', border:'#e5e7eb'});
 
   return (
     <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.65)', zIndex:50, display:'flex', flexDirection:'column', justifyContent:'flex-end' }}>
@@ -2532,7 +2960,7 @@ function ModaleStatsCollaboratori({ reports, onChiudi }) {
                 </div>
                 <div style={{ display:'flex', flexWrap:'wrap', gap:4 }}>
                   {Object.entries(s.byArea).sort((a,b)=>b[1].ore-a[1].ore).map(([areaId, v]) => {
-                    const m = areaMeta(areaId);
+                    const m = areaInfo(areaId);
                     return (
                       <span key={areaId} style={{ background:m.light, border:`1px solid ${m.border}`, color:'#374151', borderRadius:8, padding:'2px 7px', fontSize:'0.68rem', fontWeight:700, display:'inline-flex', alignItems:'center', gap:4 }}>
                         {m.icon && <span style={{ color:m.bg, display:'inline-flex' }}><Icon name={m.icon} size={12}/></span>}
@@ -2879,7 +3307,7 @@ function VistaArchivio({ reports, onSelectDate }) {
 
 
 // ── ADMIN SETTIMANA VIEW ──────────────────────────────────────────────────────
-function AdminSettimanaView({ shiftsSettimana, agentiDB, reports, ignoredDates, setIgnoredDates }) {
+export function AdminSettimanaView({ mondoServizi, shiftsSettimana, agentiDB, reports, ignoredDates, setIgnoredDates }) {
   const oggi = new Date(); oggi.setHours(0,0,0,0);
   const giorni = Array.from({length:7},(_,i)=>{ const d=new Date(oggi);d.setDate(oggi.getDate()+i);return d; });
   const agMap={}; (agentiDB||[]).forEach(a=>{agMap[a.id]=a;});
@@ -2913,6 +3341,8 @@ function AdminSettimanaView({ shiftsSettimana, agentiDB, reports, ignoredDates, 
   const renderGiorno=(d,iso,mostraElimina=false)=>{
     const shiftsG=shiftsSettimana.filter(s=>s.date===iso);
     const pianificati=[...new Set(shiftsG.map(s=>agMap[s.agent_id]?.name).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'it'));
+    const gruppi=!dueAziende(iso)?[{id:'tutti',nome:null,nomi:pianificati}]:MONDI.map(m=>({id:m.id,nome:nomeMondo(m.id),
+      nomi:[...new Set(turniDelMondo(shiftsSettimana,iso,m.id,mondoServizi).map(s=>agMap[s.agent_id]?.name).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'it'))})).filter(g=>g.nomi.length);
     const report=(reports||[]).find(r=>r.date===iso)||null;
     const isToday=iso===oggiStr;
     const mancante=!report&&iso<oggiStr&&pianificati.length>0;
@@ -2940,18 +3370,18 @@ function AdminSettimanaView({ shiftsSettimana, agentiDB, reports, ignoredDates, 
           </div>
         </div>
 
-        {pianificati.length>0 ? (
-          <div>
+        {pianificati.length>0 ? gruppi.map(g=>(
+          <div key={g.id} style={{ marginTop:g===gruppi[0]?0:8 }}>
             <div style={{ fontSize:'0.68rem', color:'#9ca3af', fontWeight:700, textTransform:'uppercase', letterSpacing:'0.05em', marginBottom:4 }}>
-              Pianificati ({pianificati.length})
+              {g.nome||'Pianificati'} ({g.nomi.length})
             </div>
             <div style={{ display:'flex', flexWrap:'wrap', gap:4 }}>
-              {pianificati.map(n=>(
+              {g.nomi.map(n=>(
                 <span key={n} style={{ background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:8, padding:'2px 8px', fontSize:'0.7rem', color:'#374151' }}>{n}</span>
               ))}
             </div>
           </div>
-        ) : (
+        )) : (
           <div style={{ fontSize:'0.78rem', color:'#9ca3af', fontStyle:'italic' }}>Nessun collaboratore pianificato</div>
         )}
 
@@ -2963,7 +3393,7 @@ function AdminSettimanaView({ shiftsSettimana, agentiDB, reports, ignoredDates, 
               {report.version>1&&<span style={{ color:'#ea580c', marginLeft:6 }}>v{report.version}</span>}
             </div>
             <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
-              {AREE_FISSE.filter(a=>a.id!=='ASS').map(area=>(
+              {areeDelGiorno(report.date).filter(a=>a.id!=='ASS'&&!a.id.startsWith('D_')).map(area=>(
                 <span key={area.id} style={{ background:area.light, border:`1px solid ${area.border}`, borderRadius:8, padding:'2px 8px', fontSize:'0.7rem', color:'#374151', fontWeight:600 }}>
                   {area.label}
                 </span>
@@ -2992,7 +3422,7 @@ function AdminSettimanaView({ shiftsSettimana, agentiDB, reports, ignoredDates, 
 }
 
 // ── VISTA ADMIN ───────────────────────────────────────────────────────────────
-function VistaAdmin({ reports, agentiDB, shiftsSettimana, ignoredDates, setIgnoredDates }) {
+function VistaAdmin({ mondoServizi, reports, agentiDB, shiftsSettimana, ignoredDates, setIgnoredDates }) {
   const [tab, setTab] = useState('oggi');
   const [reportSel, setReportSel] = useState(null);
   const [entries, setEntries] = useState([]);
@@ -3049,7 +3479,7 @@ function VistaAdmin({ reports, agentiDB, shiftsSettimana, ignoredDates, setIgnor
               <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', background:area.light, border:`1px solid ${area.border}`, borderRadius:14, padding:'0.75rem 1rem', marginBottom:6 }}>
                 <span style={{ fontWeight:700, color:'#111827', display:'inline-flex', alignItems:'center', gap:8 }}>
                   <span style={{ color:area.bg, display:'inline-flex' }}><Icon name={area.icon} size={20}/></span>
-                  {area.nome}
+                  {nomeAreaEsteso(area)}
                 </span>
                 <div style={{ display:'flex', gap:8, alignItems:'center' }}>
                   <span style={{ fontSize:'0.72rem', fontWeight:700, color:'#6b7280' }}>{totSez.toFixed(1)}h tot.</span>
@@ -3143,7 +3573,7 @@ function VistaAdmin({ reports, agentiDB, shiftsSettimana, ignoredDates, setIgnor
               ? renderRapporto(reportSel, entries, sezioni)
               : renderRapporto(null, [], [])
         )}
-        {tab==='settimana' && <AdminSettimanaView shiftsSettimana={shiftsSettimana} agentiDB={agentiDB} reports={reports} ignoredDates={ignoredDates} setIgnoredDates={setIgnoredDates}/>}
+        {tab==='settimana' && <AdminSettimanaView mondoServizi={mondoServizi} shiftsSettimana={shiftsSettimana} agentiDB={agentiDB} reports={reports} ignoredDates={ignoredDates} setIgnoredDates={setIgnoredDates}/>}
         {tab==='archivio' && <VistaArchivio reports={reports}/>}
         {tab==='riepilogo' && renderRiepilogo()}
       </div>
@@ -3371,7 +3801,10 @@ function ModalePendenze({ aperte, storiche, onRisolvi, onChiudi }) {
                   <div key={p.id}
                     style={{ borderLeft:`4px solid ${isHigh?'#dc2626':'#f59e0b'}`, background:isHigh?'#fef2f2':'#fffbeb', border:`1px solid ${isHigh?'#fecaca':'#fde68a'}`, borderRadius:10, padding:'0.85rem 1rem', marginBottom:10 }}>
                     <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', gap:8, marginBottom:6 }}>
-                      <div style={{ fontWeight:800, color:'#111827', fontSize:'0.95rem', flex:1 }}>{p.title}</div>
+                      <div style={{ fontWeight:800, color:'#111827', fontSize:'0.95rem', flex:1 }}>
+                        {p.title}
+                        {p.azienda && <span style={{ background:azienda(p.azienda).tema, color:'#fff', fontSize:'0.58rem', padding:'2px 7px', borderRadius:99, fontWeight:800, letterSpacing:'0.04em', marginLeft:6, whiteSpace:'nowrap' }}>{azienda(p.azienda).nome}</span>}
+                      </div>
                       {isHigh && <span style={{ background:'#dc2626', color:'#fff', fontSize:'0.6rem', padding:'2px 7px', borderRadius:99, fontWeight:800, letterSpacing:'0.04em', flexShrink:0 }}>URGENTE</span>}
                     </div>
                     {p.description && (
@@ -3518,6 +3951,11 @@ export default function App() {
   // Quali fra quei servizi sono il controllo accessi: i loro collaboratori
   // vanno in fondo all'elenco, con l'indicazione accanto al nome.
   const svcCARef = useRef(new Set());
+  // service_id → mondo (es. 'BEL_SF'), letto dal nome del servizio di PLAN.
+  const svcAzRef = useRef(new Map());
+  // Servizi che l'app segue solo dal 2027 (Serfontana, logistica)
+  const svcNuoviRef = useRef(new Set());
+  const seguito = s => s.date >= DATA_DUE_AZIENDE || !svcNuoviRef.current.has(s.service_id);
   const [agMap, setAgMap]             = useState({});
   const [ignoredDates, setIgnoredDates] = useState(new Set());
   const [refreshing, setRefreshing]   = useState(false);
@@ -3537,9 +3975,13 @@ export default function App() {
   const [notifica, setNotifica]       = useState(null);
   const notificaTimerRef              = useRef(null);
   const seenShiftIdsRef               = useRef(new Set());
+  // Dal 01.01.2027 l'app ha due ambienti, uno per azienda: si passa dall'uno
+  // all'altro coi due bottoni sotto la frase del giorno.
+  const [ambiente, setAmbiente] = useState(null);
   const [quoteIndex, setQuoteIndex]   = useState(() => getQuoteIndexForToday());
   const [pendenzeAperte, setPendenzeAperte]     = useState([]);
   const [pendenzeStoriche, setPendenzeStoriche] = useState([]);
+  // Dal 01.01.2027 ogni pendenza e' di un reparto: si vedono solo le sue.
   const [pendenzeOpen, setPendenzeOpen]         = useState(false);
   const [toastPendenza, setToastPendenza]       = useState(null);
   const toastPendenzaTimerRef                   = useRef(null);
@@ -3561,7 +4003,7 @@ export default function App() {
     try {
       const c = await sb();
       const { data:sData } = await c.from('shifts').select('*').eq('date',date).in('service_id',svcIds);
-      const agGiorno=righeDelGiorno(sData, agMapRef, svcCARef.current);
+      const agGiorno=righeDelGiorno((sData||[]).filter(seguito), agMapRef, svcCARef.current, svcAzRef.current);
 
       setAgentiOggi(agGiorno);
       setDataTarget(date);
@@ -3631,7 +4073,7 @@ export default function App() {
             const op = typeof aid==='string' && aid.startsWith('op:');
             const ag = op ? null : agMapRef?.[aid];
             nuoviAgenti.push(op
-              ? {id:aid, nome:sorted[0].agent_name, agenteId:sorted[0].agent_id, agenzia:true, extra:false, shift_inizio:null, shift_fine:null}
+              ? {id:aid, nome:sorted[0].agent_name, agenteId:sorted[0].agent_id, agenzia:true, fuoriPlan:true, extra:false, shift_inizio:null, shift_fine:null}
               : {id:aid, nome:ag?.name||sorted[0].agent_name, extra:true, shift_inizio:null, shift_fine:null});
             idsInLista.add(aid);
           }
@@ -3643,6 +4085,9 @@ export default function App() {
           nuoviAgenti.push({id:xid, nome:e.agent_name, extra:true});
           nuoviDati[xid] = { area:e.area, inizio:_ini, fine:_fin, pausa:String(e.pausa ?? 30), nota:e.nota||'' };
         });
+        // Chi e' stato pianificato dopo l'invio (es. un nome TPS aggiunto) parte
+        // dagli orari di PLAN: senza, la sua riga si salvava senza ore.
+        agGiorno.forEach(ag=>{ if(!nuoviDati[ag.id]) nuoviDati[ag.id]=datiIniziali(ag); });
         setAgentiOggi(nuoviAgenti); setDatiAgenti(nuoviDati);
         const nuoveOss={}; (sezioni||[]).forEach(s=>{nuoveOss[s.area]=s.osservazione;}); setOsservazioni(nuoveOss);
 
@@ -3684,13 +4129,14 @@ export default function App() {
     setLoading(true);
     try {
       const c = await sb();
-      // I servizi di PLAN che l'app segue: lo stadio di sempre e, da oggi,
-      // anche il controllo accessi.
+      // I servizi HRS di PLAN: stadio, Glassfloor, controllo accessi e, dal
+      // 2027, anche Serfontana e logistica (prima l'app non li seguiva).
       const { data:svcHrs } = await c.from('services').select('id,name').ilike('name', '%HRS%');
-      const eCA = nome => /controllo\s*accessi/i.test(nome || '');
-      const hrsServices = (svcHrs||[]).filter(s => /stadio/i.test(s.name) || eCA(s.name));
+      const hrsServices = (svcHrs||[]).filter(s => tipoServizio(s.name));
       const svcIds = hrsServices.map(s=>s.id);
-      svcCARef.current = new Set(hrsServices.filter(s=>eCA(s.name)).map(s=>s.id));
+      svcCARef.current = new Set(hrsServices.filter(s=>tipoServizio(s.name)==='CA').map(s=>s.id));
+      svcNuoviRef.current = new Set(hrsServices.filter(s=>['SF','SD','LO'].includes(tipoServizio(s.name))).map(s=>s.id));
+      svcAzRef.current = new Map(hrsServices.map(s=>[s.id, mondoDiServizio(s.name)]).filter(([,az])=>az));
       setHrsSvcIds(svcIds);
       console.log('Servizi HRS trovati:', hrsServices.map(s=>s.name));
 
@@ -3705,7 +4151,7 @@ export default function App() {
         const fine7=new Date(oggi); fine7.setDate(oggi.getDate()+6);
         const inizioIndietro=new Date(oggi); inizioIndietro.setDate(oggi.getDate()-GIORNI_INDIETRO);
         const{data:sWeek}=await c.from('shifts').select('*').gte('date',isoDate(inizioIndietro)).lte('date',isoDate(fine7)).in('service_id',svcIds);
-        setShiftsSettimana((sWeek||[]).filter(turnoDelGiorno));
+        setShiftsSettimana((sWeek||[]).filter(turnoDelGiorno).filter(seguito));
 
         // Carica date ignorate (giorni esclusi dalla lista rapporti mancanti)
         const { data:ignored } = await c.from('hrs_ignored_dates').select('date');
@@ -3750,7 +4196,10 @@ export default function App() {
       try {
         const c = await sb();
         const { data } = await c.from('hrs_changelog')
-          .select('id, entry_date, title, description, type, icon, active, created_at')
+          // Tutte le colonne: la colonna del reparto (azienda) arriva da sola
+          // quando il database l'ha; chiederla per nome prima dell'SQL farebbe
+          // fallire la lettura e le novita' sparirebbero.
+          .select('*')
           .eq('active', true)
           .order('entry_date', { ascending: false })
           .order('created_at', { ascending: false })
@@ -3771,7 +4220,9 @@ export default function App() {
   const markAllChangelogRead = () => {
     setChangelogReadIds(prev => {
       const next = new Set(prev);
-      changelog.forEach(e => next.add(e.id));
+      // "Letto tutto" vale per le novita' che si stanno vedendo: quelle
+      // dell'altro reparto restano da leggere.
+      delReparto(changelog, dueAziende(dataTarget) ? mondo(ambiente)?.az : null).forEach(e => next.add(e.id));
       try { localStorage.setItem(CHANGELOG_LS_KEY, JSON.stringify([...next])); } catch {}
       return next;
     });
@@ -3913,7 +4364,7 @@ export default function App() {
           const s = payload.new;
           if (!s || !hrsIds.has(s.service_id)) return;
           // Turno inserito su un giorno gia' passato: non riapre nulla, nessun avviso.
-          if (!turnoDelGiorno(s)) return;
+          if (!turnoDelGiorno(s) || !seguito(s)) return;
           if (seenShiftIdsRef.current.has(s.id)) return;
           seenShiftIdsRef.current.add(s.id);
           const nome = agMap[s.agent_id]?.name || s.agent_id || 'Collaboratore';
@@ -3980,6 +4431,16 @@ export default function App() {
     }
   }}/>;
 
+  // Dal 01.01.2027: prima di entrare si sceglie il reparto.
+  if (ruolo === 'jas' && dueAziende(dataTarget) && !ambiente)
+    return <ScegliReparto onScegli={setAmbiente}/>;
+
+  const repAttivo = dueAziende(dataTarget) ? mondo(ambiente)?.az : null;
+  const pendAperte   = delReparto(pendenzeAperte, repAttivo);
+  const pendStoriche = delReparto(pendenzeStoriche, repAttivo);
+  // Le novita' dell'app: quelle del reparto piu' quelle che valgono per tutti.
+  const novita       = delReparto(changelog, repAttivo);
+
   const isPassato = dataTarget !== DATA_OGGI;
 
   return (
@@ -3987,13 +4448,13 @@ export default function App() {
       <style>{`@keyframes spin{to{transform:rotate(360deg)}}@keyframes slideDown{from{transform:translateY(-100%);opacity:0}to{transform:translateY(0);opacity:1}}@keyframes chPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.15)}}@keyframes micPulse{0%,100%{box-shadow:0 0 0 0 rgba(220,38,38,0.6)}50%{box-shadow:0 0 0 8px rgba(220,38,38,0)}}`}</style>
 
       {changelogOpen && (
-        <ModaleChangelog entries={changelog} readIds={changelogReadIds}
+        <ModaleChangelog entries={novita} readIds={changelogReadIds}
           onMarkRead={markChangelogRead} onMarkAllRead={markAllChangelogRead}
           onChiudi={()=>setChangelogOpen(false)}/>
       )}
 
       {pendenzeOpen && (
-        <ModalePendenze aperte={pendenzeAperte} storiche={pendenzeStoriche}
+        <ModalePendenze aperte={pendAperte} storiche={pendStoriche}
           onRisolvi={risolviPendenza}
           onChiudi={()=>setPendenzeOpen(false)}/>
       )}
@@ -4026,11 +4487,11 @@ export default function App() {
         </div>
       )}
 
-      {/* HEADER */}
-      <div style={{ background:ORANGE, color:'#fff', padding:'2.5rem 1rem 0.75rem', flexShrink:0 }}>
+      {/* HEADER — dal 01.01.2027 prende il colore dell'azienda scelta */}
+      <div style={{ background:dueAziende(dataTarget)?aziendaDiMondo(ambiente).tema:ORANGE, color:'#fff', padding:'2.5rem 1rem 0.75rem', flexShrink:0, transition:'background 0.2s' }}>
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'0.75rem' }}>
           <div>
-            <div style={{ fontWeight:900, fontSize:'1.5rem', letterSpacing:'0.08em' }}>HRS STADIO</div>
+            <div style={{ fontWeight:900, fontSize:dueAziende(dataTarget)?'1.15rem':'1.5rem', whiteSpace:'nowrap', letterSpacing:'0.06em' }}>HRS {dueAziende(dataTarget) && mondo(ambiente) ? mondo(ambiente).cantiere.toUpperCase() : 'STADIO'}</div>
             <div style={{ display:'flex', alignItems:'center', gap:8, marginTop:2 }}>
               <div style={{ fontSize:'0.78rem', opacity:0.85 }}>{fmtDateLong(dataTarget)}</div>
               {isPassato && (
@@ -4043,8 +4504,8 @@ export default function App() {
           </div>
           <div style={{ display:'flex', alignItems:'center', gap:8 }}>
             {(() => {
-              const aperteCount = pendenzeAperte.length;
-              const highCount = pendenzeAperte.filter(p=>p.priority==='high').length;
+              const aperteCount = pendAperte.length;
+              const highCount = pendAperte.filter(p=>p.priority==='high').length;
               return (
                 <button onClick={()=>setPendenzeOpen(true)} title="Pendenze HRS"
                   style={{ position:'relative', width:38, height:38, borderRadius:'50%', background:'rgba(255,255,255,0.2)', border:'2px solid rgba(255,255,255,0.4)', color:'#fff', cursor:'pointer', fontSize:'1rem', display:'flex', alignItems:'center', justifyContent:'center', padding:0, lineHeight:1 }}>
@@ -4058,7 +4519,7 @@ export default function App() {
               );
             })()}
             {(() => {
-              const nonLette = changelog.filter(e => !changelogReadIds.has(e.id)).length;
+              const nonLette = novita.filter(e => !changelogReadIds.has(e.id)).length;
               return (
                 <button onClick={()=>setChangelogOpen(true)} title="Novita' in HRS"
                   style={{ position:'relative', width:38, height:38, borderRadius:'50%', background:'rgba(255,255,255,0.2)', border:'2px solid rgba(255,255,255,0.4)', color:'#fff', cursor:'pointer', fontSize:'1rem', display:'flex', alignItems:'center', justifyContent:'center', padding:0, lineHeight:1 }}>
@@ -4091,6 +4552,26 @@ export default function App() {
             </div>
           </div>
         )}
+        {/* AZIENDA e, sotto, CANTIERE — solo dal 01.01.2027 */}
+        {ruolo==='jas' && dueAziende(dataTarget) && (() => {
+          const attuale = mondo(ambiente) || MONDI[0];
+          const bottone = (chiave, scelta, testo, piccolo, vai) => (
+            <button key={chiave} onClick={vai}
+              style={{ flex:1, padding:piccolo?'0.5rem':'0.65rem 0.5rem', borderRadius:12, cursor:'pointer', fontWeight:800, fontSize:piccolo?'0.78rem':'0.82rem', letterSpacing:'0.04em',
+                background:scelta?'#fff':'rgba(255,255,255,0.14)', color:scelta?azienda(attuale.az).tema:'#fff',
+                border:scelta?'2px solid #fff':'2px solid rgba(255,255,255,0.35)' }}>
+              {testo}
+            </button>
+          );
+          // Cambiando azienda si resta sullo stesso cantiere.
+          const vai = (az, cantiere) => setAmbiente(MONDI.find(m => m.az === az && m.cantiere === cantiere).id);
+          return (
+            <div style={{ display:'flex', flexDirection:'column', gap:6, marginBottom:'0.65rem' }}>
+              <div style={{ display:'flex', gap:8 }}>{AZIENDE.map(az => bottone(az.id, az.id === attuale.az, az.nome, false, ()=>vai(az.id, attuale.cantiere)))}</div>
+              <div style={{ display:'flex', gap:8 }}>{['Stadio','Serfontana'].map(k => bottone(k, k === attuale.cantiere, k, true, ()=>vai(attuale.az, k)))}</div>
+            </div>
+          );
+        })()}
         {ruolo==='jas' && (
         <div style={{ display:'flex', background:'rgba(0,0,0,0.18)', borderRadius:16, padding:4, gap:4 }}>
           {[{id:'oggi',icon:'oggi',l:'Oggi'},{id:'settimana',icon:'calendar',l:'Sett.'},{id:'archivio',icon:'archive',l:'Archivio'},{id:'fatture',icon:'tasks',l:'Fatture'}].map(t=>(
@@ -4105,6 +4586,11 @@ export default function App() {
         )}
       </div>
 
+      {IS_PROVA && (
+        <div style={{ background:'#fbbf24', color:'#111827', fontFamily:'monospace', fontSize:'0.62rem', fontWeight:700, letterSpacing:'0.1em', textAlign:'center', padding:'3px 6px' }}>
+          VERSIONE DI PROVA — NON E&#39; L&#39;APP UFFICIALE{(import.meta.env && import.meta.env.VITE_HRS_VER) ? ` · ${import.meta.env.VITE_HRS_VER}` : ''}
+        </div>
+      )}
       {/* STATUS BANNER */}
       <StatusBanner reportOggi={reports.find(r=>r.date===DATA_OGGI)||null} reportIeri={reportIeri}/>
 
@@ -4117,7 +4603,7 @@ export default function App() {
       ) : (
         <div style={{ flex:1, display:'flex', flexDirection:'column', overflow:'hidden' }}>
           {ruolo==='admin' ? (
-            <VistaAdmin reports={reports} agentiDB={agentiDB} shiftsSettimana={shiftsSettimana} ignoredDates={ignoredDates} setIgnoredDates={setIgnoredDates}/>
+            <VistaAdmin mondoServizi={svcAzRef.current} reports={reports} agentiDB={agentiDB} shiftsSettimana={shiftsSettimana} ignoredDates={ignoredDates} setIgnoredDates={setIgnoredDates}/>
           ) : (
             <>
               {tab==='oggi' && (
@@ -4132,13 +4618,13 @@ export default function App() {
                     lavorazioni={lavorazioni} setLavorazioni={setLavorazioni}
                     tuttiAgenti={tuttiAgenti} inviato={inviato} setInviato={setInviato}
                     reportOggi={reportOggi} setReportOggi={setReportOggi} dataOggi={dataTarget}
-                    pendenzeAperte={pendenzeAperte} onApriPendenze={()=>setPendenzeOpen(true)}
+                    pendenzeAperte={pendAperte} onApriPendenze={()=>setPendenzeOpen(true)}
                     fileSezioni={fileSezioni} setFileSezioni={setFileSezioni}
                     nuoviFileSez={nuoviFileSez} setNuoviFileSez={setNuoviFileSez}
-                    bozzaValutataRef={bozzaValutataRef}/>
+                    bozzaValutataRef={bozzaValutataRef} ambiente={ambiente||'BEL_ST'}/>
                 )
               )}
-              {tab==='settimana' && <VistaSettimana shiftsSettimana={shiftsSettimana} agentiDB={agentiDB} reports={reports} ignoredDates={ignoredDates} onSelectDate={handleSelectDate}/>}
+              {tab==='settimana' && <VistaSettimana ambiente={dueAziende(DATA_OGGI)?ambiente:null} mondoServizi={svcAzRef.current} shiftsSettimana={shiftsSettimana} agentiDB={agentiDB} reports={reports} ignoredDates={ignoredDates} onSelectDate={handleSelectDate}/>}
               {tab==='archivio' && <VistaArchivio reports={reports} onSelectDate={handleSelectDate}/>}
               {tab==='fatture' && <VistaRifatturazioni/>}
             </>

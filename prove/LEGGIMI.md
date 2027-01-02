@@ -64,6 +64,40 @@ G6. due turni della stessa persona nello stesso giorno (Controllo
 G7. il telefono dell'operatore scritto in PLAN arriva sulla riga (Copia /
     Chiama nella scheda) e non entra mai nel rapporto inviato
 
+Le due aziende — `prove-due-aziende.cjs`
+
+Stessa tecnica, sul codice vero: si impacchetta `src/app.jsx` e si
+disegna davvero l'elenco della giornata (`VistaOggi`) con
+`renderToStaticMarkup`, una volta su un giorno del 2027 e una su un
+giorno del 2026.
+
+```sh
+node prove/prove-due-aziende.cjs
+```
+
+A1. la divisione parte il 01.01.2027 e non un giorno prima
+A2. ogni area sa di che azienda e': AS/PS/T2/T3 e i Lavori Speciali a
+    BELOEDIL, CA/FB/LO/AC a DELTAgroup, "Assente" a nessuna
+A3. le aree si dividono senza perderne nessuna e senza ripetizioni;
+    gli assenti stanno fuori dall'elenco ma dentro tutt'e due i rapporti
+A4. la scelta del rapporto generale mostra tutt'e due le aziende
+A5. nel 2026 non cambia niente: nessuna intestazione di azienda, tutte
+    le aree e tutti i collaboratori come prima
+A6. il reparto lo decide il servizio di PLAN (stadio → BELOEDIL,
+    controllo accessi → DELTAgroup); chi e' su tutt'e due i servizi si
+    vede in tutt'e due i reparti, su una riga sola con le sue fasce
+A7. ognuno vede solo la gente del suo reparto, assegnata o no; l'area di
+    un altro reparto compare lo stesso se c'e' dentro qualcuno suo
+A8. pendenze e novita' (il ✨ in alto) sono del reparto; quelle senza
+    reparto — le pendenze vecchie, le novita' che riguardano tutta l'app —
+    restano visibili a tutt'e due, e "letto tutto" vale solo per quelle
+    che si stanno vedendo
+A9. la schermata iniziale dopo il PIN, i due bottoni in alto e i colori
+    (azzurro BELOEDIL, rosso DELTAgroup)
+A10. la carta intestata vera di Beloedil in cima ai suoi rapporti, nelle
+    proporzioni giuste e con il contenuto che comincia sotto; DELTAgroup
+    e i rapporti di prima del 2027 restano identici a oggi
+
 ## Come si rilancia
 
 Servono i file generati, che non stanno nel repo:
